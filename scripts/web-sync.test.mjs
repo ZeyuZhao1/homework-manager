@@ -17,7 +17,7 @@ async function fixture(t) {
   window.confirm = () => false
   Object.defineProperty(globalThis, 'window', { value: window, configurable: true })
   t.after(() => { if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow); else delete globalThis.window })
-  const server = { cursor: 1, calls: [], unauthorized: false, rows: [
+  const server = { cursor: 1, calls: [], operations: new Set(), unauthorized: false, rows: [
     { entity_type: 'semester', entity_id: 's1', seq: 1, data: { name: 'Term' } },
     { entity_type: 'course', entity_id: 'c1', seq: 1, data: { semester_id: 's1', name: 'Course', code: '' } },
     { entity_type: 'assignment', entity_id: 'a1', seq: 1, data: { course_id: 'c1', title: 'Task', description: '', due_at: null, status: 'todo', submission_label: '', submission_url: '', submission_notes: '', source_name: '', source_text: '', created_at: '', updated_at: '', custom_fields: {} } },
@@ -31,10 +31,14 @@ async function fixture(t) {
     if (url === '/api/snapshot') return Response.json({ cursor: server.cursor, entities: server.rows, server_time: '2026-10-28T12:00:00Z' })
     if (url === '/api/sync') {
       const input = JSON.parse(init.body)
-      for (const operation of input.operations) for (const change of operation.changes) {
-        const old = server.rows.find(row => row.entity_id === change.entity_id && row.entity_type === change.entity_type)
-        server.rows = server.rows.filter(row => row !== old)
-        server.rows.push({ ...change, seq: ++server.cursor, data: change.data === null ? null : { ...old?.data, ...change.data } })
+      for (const operation of input.operations) {
+        if (server.operations.has(operation.operation_id)) continue
+        for (const change of operation.changes) {
+          const old = server.rows.find(row => row.entity_id === change.entity_id && row.entity_type === change.entity_type)
+          server.rows = server.rows.filter(row => row !== old)
+          server.rows.push({ ...change, seq: ++server.cursor, data: change.data === null ? null : { ...old?.data, ...change.data } })
+        }
+        server.operations.add(operation.operation_id)
       }
       return Response.json({ cursor: server.cursor, changes: [], acknowledged: input.operations.map(operation => operation.operation_id), has_more: false, server_time: '' })
     }
@@ -224,4 +228,73 @@ test('aborted model requests forward the abort signal and do not complete',async
   const pending=webSync.request('/ai/analyze',{text:'synthetic'},undefined,controller.signal)
   controller.abort()
   await assert.rejects(pending,{name:'AbortError'})
+})
+
+test('assignment batch retries a rejected attachment write as one operation with audit history', async t => {
+  const { cloudService, webSync, server } = await fixture(t)
+  const selection = webSync.stageFile(new File(['never uploaded'], 'assignment.pdf'))
+  const inputs = webSync.snapshot().assignments.map(row => ({ ...row, id: '', title: 'Imported assignment' }))
+  const original = globalThis.fetch
+  const operationIds = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === '/api/sync') {
+      const [operation] = JSON.parse(init.body).operations
+      if (operation.changes.some(change => change.entity_type === 'link')) {
+        operationIds.push(operation.operation_id)
+        if (operationIds.length === 1) return Response.json({ error: 'Temporary attachment write failure' }, { status: 503 })
+      }
+    }
+    return original(url, init)
+  })
+  await assert.rejects(cloudService.saveAssignmentsBatch(inputs, [selection], 'prompt'), { retrySameBatch: true })
+  assert.equal(server.rows.filter(row => row.entity_type === 'assignment').length, 1)
+  const [id] = await cloudService.saveAssignmentsBatch(structuredClone(inputs), [selection], 'prompt')
+  assert.equal(operationIds[0], operationIds[1])
+  assert.equal(webSync.snapshot().assignments.length, 2)
+  assert.equal(webSync.snapshot().links[0].assignment_id, id)
+  assert.equal(webSync.snapshot().file_history[0].assignment_title, 'Imported assignment')
+  assert.equal(webSync.snapshot().files.length, 1)
+  assert.equal(server.calls.filter(call => call.init.method === 'PUT').length, 0)
+})
+
+test('assignment batch reuses acknowledgments and IDs after the response and the snapshot are lost', async t => {
+  const { cloudService, webSync, server } = await fixture(t)
+  const [assignment] = webSync.snapshot().assignments
+  const inputs = Array.from({ length: 25 }, (_, i) => ({ ...assignment, id: '', title: 'Draft ' + i, source_text: '課'.repeat(50_000) }))
+  const original = globalThis.fetch
+  const submitted = []
+  let lose = 2, failSnapshot = true
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === '/api/sync') {
+      const body = JSON.parse(init.body)
+      const operation = body.operations[0]
+      submitted.push(operation.operation_id)
+      assert.ok(Buffer.byteLength(init.body) <= 2 * 1024 * 1024)
+      assert.ok(operation.changes.length <= 500)
+      if (submitted[0] !== operation.operation_id && lose > 0) {
+        await original(url, init)
+        lose--
+        throw new TypeError('response lost')
+      }
+    }
+    if (url === '/api/snapshot' && failSnapshot) { failSnapshot = false; throw new TypeError('snapshot unavailable') }
+    return original(url, init)
+  })
+  await assert.rejects(cloudService.saveAssignmentsBatch(inputs, [], 'prompt'), { retrySameBatch: true, message: /已确认 1\/2 组/ })
+  assert.equal(submitted[1], submitted[2])
+  await assert.rejects(cloudService.saveAssignmentsBatch(inputs.map(a => ({ ...a })), [], 'prompt'), { retrySameBatch: true, message: /已确认 2\/2 组/ })
+  assert.equal(submitted[1], submitted[3])
+  const ids = await cloudService.saveAssignmentsBatch(inputs, [], 'prompt')
+  assert.equal(submitted.length, 4, 'once acknowledged, only the snapshot should be retried')
+  assert.equal(ids.length, inputs.length)
+  assert.equal(new Set(ids).size, inputs.length)
+  assert.equal(server.rows.filter(row => row.entity_type === 'assignment').length, inputs.length + 1)
+})
+
+test('assignment batch preflights all fields before writing metadata or any group', async t => {
+  const { cloudService, webSync, server } = await fixture(t)
+  const inputs = webSync.snapshot().assignments.map(row => ({ ...row, id: '', title: 'Length limits', source_text: '𠮷'.repeat(50_001) }))
+  const selection = webSync.stageFile(new File(['only staged'], 'draft.pdf'))
+  await assert.rejects(cloudService.saveAssignmentsBatch(inputs, [selection], 'prompt'), /来源原文.*100000/)
+  assert.equal(server.calls.filter(call => call.url === '/api/sync').length, 0)
 })

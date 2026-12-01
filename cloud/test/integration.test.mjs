@@ -11,14 +11,14 @@ async function sync(operations,cursor=0){const r=await api('/api/sync',{method:'
 const op=(id,type,entity,data)=>({operation_id:id,changes:[{entity_type:type,entity_id:entity,data}]})
 before(async()=>{
  temp=await mkdtemp(join(tmpdir(),'homework-cloud-'));base='http://127.0.0.1:18879'
- process=spawn('node',['node_modules/wrangler/bin/wrangler.js','dev','--local','--port','18879','--persist-to',temp,'--var',`BOOTSTRAP_SECRET:${bootstrap}`,'--var',`AI_CREDENTIAL_ENCRYPTION_KEY:${[...crypto.getRandomValues(new Uint8Array(32))].map(n=>n.toString(16).padStart(2,'0')).join('')}`],{cwd:new URL('..',import.meta.url),env:{...globalThis.process.env,WRANGLER_SEND_METRICS:'false'},stdio:['ignore','pipe','pipe']})
+ process=spawn('node',['node_modules/wrangler/bin/wrangler.js','dev','--local','--port','18879','--persist-to',temp,'--var',`BOOTSTRAP_SECRET:${bootstrap}`,'--var',`AI_CREDENTIAL_ENCRYPTION_KEY:${[...crypto.getRandomValues(new Uint8Array(32))].map(n=>n.toString(16).padStart(2,'0')).join('')}`,'--var',`AI_CREDENTIAL_MLKEM_SEED:${[...crypto.getRandomValues(new Uint8Array(64))].map(n=>n.toString(16).padStart(2,'0')).join('')}`],{cwd:new URL('..',import.meta.url),env:{...globalThis.process.env,WRANGLER_SEND_METRICS:'false'},stdio:['ignore','pipe','pipe']})
  let log='';process.stdout.on('data',v=>log+=v);process.stderr.on('data',v=>log+=v)
  for(let i=0;i<100;i++){try{if((await api('/api/health',{auth:null})).ok)return}catch{}await new Promise(r=>setTimeout(r,200))}
  throw new Error(`Local Worker did not start: ${log}`)
 })
 after(async()=>{process?.kill('SIGTERM');if(process)await new Promise(resolve=>process.once('exit',resolve));await rm(temp,{recursive:true,force:true})})
 test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades, uploads and revocation',async()=>{
- assert.deepEqual((await (await api('/api/health',{auth:null})).json()).capabilities,{course_paths:true})
+ assert.deepEqual((await (await api('/api/health',{auth:null})).json()).capabilities,{course_paths:true,ai_provider_fallback:true,ai_desktop_proxy:true})
  assert.equal((await api('/api/snapshot',{auth:null})).status,401)
  const publicProviders=await(await api('/api/recovery/providers',{auth:null})).json();assert.deepEqual(publicProviders,{providers:[{id:'github',enabled:false},{id:'google',enabled:false}]})
  assert.equal((await api('/api/recovery/github',{auth:null,method:'DELETE'})).status,401)
@@ -58,6 +58,13 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  assert.equal((await(await api('/api/snapshot')).json()).entities.some(e=>e.entity_id==='should-rollback'),false)
  assert.equal((await sync([op('bad-parent','course','invalid',{semester_id:'absent',name:'Invalid'})])).status,400)
  assert.equal((await sync([op('private-provider','provider','p',{api_key:'not-a-real-key'})])).status,400)
+ const routingId='assignment_fallback_provider_ids'
+ const fallbackOrder=JSON.stringify(['backup-2','backup-1'])
+ assert.equal((await sync([op('fallback-order','ai_setting',routingId,{value:fallbackOrder})])).status,200)
+ for(const [index,value] of ['invalid','{}','["a","a"]','["a","b","c","d","e"]','["/private/path"]'].entries())
+   assert.equal((await sync([op(`invalid-fallback-${index}`,'ai_setting',routingId,{value})])).status,400)
+ assert.equal((await(await api('/api/snapshot')).json()).entities.find(e=>e.entity_id===routingId).data.value,fallbackOrder)
+
  const importIdentity={module_id:'external.example.source',account_key:'account',remote_course_id:'remote-course'}
  const importBaseline={id:'remote-assignment',course_id:'remote-course',title:'Source task',description:'Description',due_at:null,status:'unknown',url:'https://source.example.test/task'}
  const importRow={...importIdentity,remote_assignment_id:'remote-assignment',assignment_id:'a',baseline:JSON.stringify(importBaseline)}
@@ -83,6 +90,60 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  const pages=[];let pageCursor=0,hasMore=true
  while(hasMore){const response=await api('/api/sync',{method:'POST',body:{cursor:pageCursor,operations:[],limit:2}});assert.equal(response.status,200);const page=await response.json();assert.ok(page.changes.length<=2);for(const change of page.changes){assert.ok(change.seq>pageCursor);pageCursor=change.seq;pages.push(change)}assert.equal(page.cursor,pageCursor);hasMore=page.has_more}
  assert.equal(new Set(pages.map(change=>change.seq)).size,pages.length);assert.equal(pageCursor,snapshot.cursor)
+ // A logical batch rolls back if association validation fails and can safely replay after acceptance.
+ const atomic={operation_id:'reviewed-batch',changes:[{entity_type:'assignment',entity_id:'reviewed-a',data:{course_id:'c',title:'Reviewed'}},{entity_type:'link',entity_id:'reviewed-l',data:{assignment_id:'reviewed-a',file_id:'reviewed-file',role:'prompt'}},{entity_type:'history',entity_id:'reviewed-h',data:{file_id:'reviewed-file',link_id:'reviewed-l',assignment_id:'reviewed-a',assignment_title:'Reviewed',event_type:'linked',file_name:'reviewed.pdf'}}]}
+ assert.equal((await sync([atomic],pageCursor)).status,400)
+ assert.equal((await(await api('/api/snapshot')).json()).entities.some(row=>row.entity_id==='reviewed-a'),false)
+ assert.equal((await sync([op('review-file','file','reviewed-file',{name:'reviewed.pdf'})],pageCursor)).status,200)
+ const reviewed=await sync([atomic],pageCursor);assert.equal(reviewed.status,200)
+ const replayed=await sync([atomic],reviewed.data.cursor);assert.equal(replayed.status,200);assert.deepEqual(replayed.data.acknowledged,['reviewed-batch']);assert.deepEqual(replayed.data.changes,[])
+ assert.equal((await sync([op('review-remove','assignment','reviewed-a',null)],reviewed.data.cursor)).status,200)
+ const start=(await(await api('/api/snapshot')).json()).cursor
+ let end=start
+ const ids=[]
+ for(let batch=0;batch<5;batch++){
+  const operation_id='wide-batch-'+batch;ids.push(operation_id)
+  const changes=Array.from({length:100},(_,i)=>({entity_type:'assignment',entity_id:`wide-${batch}-${i}`,data:{course_id:'c',title:'Synthetic',source_text:'课'.repeat(1500)+'"'.repeat(250)}}))
+  const written=await sync([{operation_id,changes}],end)
+  assert.equal(written.status,200);assert.deepEqual(written.data.acknowledged,[operation_id]);end=written.data.cursor
+ }
+ const bytesLimit=2*1024*1024
+ let wideCursor=start,more=true,received=0
+ while(more){
+  const operations=wideCursor===start?ids.map(operation_id=>({operation_id,changes:[]})):[]
+  const response=await api('/api/sync',{method:'POST',body:{cursor:wideCursor,limit:500,operations}});assert.equal(response.status,200)
+  const raw=await response.text();assert.ok(Buffer.byteLength(raw)<=bytesLimit)
+  const widePage=JSON.parse(raw);assert.deepEqual(widePage.acknowledged,operations.map(row=>row.operation_id))
+  assert.ok(widePage.changes.length>0)
+  for(const row of widePage.changes){assert.equal(row.seq,++wideCursor);assert.match(row.entity_id,/^wide-/);received++}
+  assert.equal(widePage.cursor,wideCursor);more=widePage.has_more
+ }
+ assert.equal(wideCursor,end);assert.equal(received,500)
+ // JSON encoding can make legal fields nearly fill a response. ACKs still fit on their own.
+ const escaped='\u0001'.repeat(100_000)
+ const nearLimit=op('near-limit','assignment','near-limit',{
+  course_id:'c',title:'Synthetic large row',description:escaped,source_text:escaped,
+  submission_notes:escaped,submission_label:'\u0001'.repeat(31_000),
+ })
+ const near=await sync([nearLimit],end)
+ assert.equal(near.status,200)
+ const acks=Array.from({length:100},(_,i)=>({operation_id:'\u0002'.repeat(197)+String(i).padStart(3,'0'),changes:[]}))
+ const ackOnlyResponse=await api('/api/sync',{method:'POST',body:{cursor:end,operations:acks}})
+ assert.equal(ackOnlyResponse.status,200)
+ const ackOnly=await ackOnlyResponse.json()
+ assert.equal(ackOnly.cursor,end)
+ assert.deepEqual(ackOnly.acknowledged,acks.map(row=>row.operation_id))
+ assert.deepEqual(ackOnly.changes,[])
+ assert.equal(ackOnly.has_more,true)
+ const next=await sync([],ackOnly.cursor)
+ assert.equal(next.status,200)
+ assert.equal(next.data.cursor,near.data.cursor)
+ assert.deepEqual(next.data.changes.map(row=>row.entity_id),['near-limit'])
+ assert.equal(next.data.has_more,false)
+ const invalid=await sync([op('merged-limit','assignment','near-limit',{submission_label:escaped})],near.data.cursor)
+ assert.equal(invalid.status,413)
+ assert.equal(invalid.data.error,'Entity exceeds sync response limit')
+ assert.equal((await sync([],near.data.cursor)).data.cursor,near.data.cursor)
  // A second desktop's full baseline cannot overwrite the cloud scheduler's fields,
  // but must retain an offline skip and override for an existing occurrence.
  const generated=snapshot.entities.find(e=>e.entity_id==='old-node-two').data
@@ -129,20 +190,53 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  // Credential endpoints require authorization and same-origin writes; keys stay outside snapshots.
  assert.equal((await api('/api/ai/credentials',{auth:null})).status,401)
  const credentialPath='/api/ai/providers/web-provider/credential'
+ const webCredential=(path,method,body)=>api(path,{auth:null,method,body,headers:{Cookie:multiCookie,Origin:base}})
  const ephemeralKey=crypto.randomUUID()
- assert.equal((await sync([op('web-provider','provider','web-provider',{name:'Web',kind:'deepseek',base_url:'https://provider.invalid/v1',model:'deepseek-flash'})])).status,200)
- assert.equal((await api(credentialPath,{auth:null,method:'PUT',body:{api_key:ephemeralKey}})).status,401)
- assert.equal((await api(credentialPath,{method:'PUT',body:{api_key:ephemeralKey},headers:{Origin:'https://cross-origin.example'}})).status,403)
- assert.equal((await api(credentialPath,{auth:null,method:'PUT',body:{api_key:ephemeralKey},headers:{Cookie:cookie}})).status,403)
- assert.equal((await api('/api/ai/providers/missing/credential',{method:'PUT',body:{api_key:ephemeralKey}})).status,404)
- assert.equal((await api(credentialPath,{method:'PUT',body:{api_key:''}})).status,400)
- assert.equal((await api(credentialPath,{method:'PUT',body:{api_key:'x'.repeat(9000)}})).status,413)
- r=await api(credentialPath,{method:'PUT',body:{api_key:ephemeralKey}});assert.equal(r.status,200);assert.deepEqual(await r.json(),{provider_id:'web-provider',has_key:true})
- r=await api('/api/ai/credentials');assert.equal(r.status,200);assert.equal((await r.json()).credentials['web-provider'].has_key,true)
+ const providerTarget={kind:'deepseek',base_url:'https://provider.invalid/v1'}
+ const credentialBody={...providerTarget,api_key:ephemeralKey}
+ assert.equal((await sync([op('web-provider','provider','web-provider',{name:'Web',...providerTarget,model:'deepseek-flash'})])).status,200)
+ assert.equal((await api(credentialPath,{auth:null,method:'PUT',body:credentialBody})).status,401)
+ assert.equal((await api(credentialPath,{method:'PUT',body:credentialBody,headers:{Origin:'https://cross-origin.example'}})).status,403)
+ assert.equal((await api(credentialPath,{auth:null,method:'PUT',body:credentialBody,headers:{Cookie:cookie}})).status,403)
+ assert.equal((await api(credentialPath,{method:'PUT',body:credentialBody,headers:{Origin:base}})).status,403)
+ assert.equal((await api(credentialPath,{method:'DELETE',headers:{Origin:base}})).status,403)
+ assert.equal((await webCredential('/api/ai/providers/missing/credential','PUT',credentialBody)).status,404)
+ assert.equal((await webCredential(credentialPath,'PUT',{...providerTarget,api_key:''})).status,400)
+ assert.equal((await webCredential(credentialPath,'PUT',{...providerTarget,api_key:'x'.repeat(9000)})).status,413)
+ r=await webCredential(credentialPath,'PUT',{...credentialBody,base_url:'https://PROVIDER.invalid:443/v1/'});assert.equal(r.status,200);assert.deepEqual(await r.json(),{provider_id:'web-provider',has_key:true,post_quantum:true})
+ r=await api('/api/ai/credentials');assert.equal(r.status,200);assert.deepEqual((await r.json()).credentials['web-provider'],{...providerTarget,has_key:true,post_quantum:true})
+ const upgradePath=credentialPath+'/upgrade'
+ assert.equal((await api(upgradePath,{method:'POST',body:providerTarget,headers:{Origin:base}})).status,403)
+ r=await webCredential(upgradePath,'POST',providerTarget)
+ assert.equal(r.status,200);assert.deepEqual(await r.json(),{provider_id:'web-provider',has_key:true,post_quantum:true,upgraded:false})
+ assert.equal((await sync([op('route-web-provider','ai_setting','assignment_provider_id',{value:'web-provider'})])).status,200)
+ const desktopConfig='/api/ai/desktop/config', desktopAnalyze='/api/ai/desktop/analyze'
+ assert.equal((await api(desktopConfig,{auth:null})).status,401)
+ assert.equal((await api(desktopConfig,{auth:null,headers:{Cookie:multiCookie}})).status,403)
+ assert.equal((await api(desktopConfig,{auth:null,headers:{Cookie:`__Host-homework_session=${token}`}})).status,403)
+ assert.equal((await api(desktopConfig,{auth:paired.token})).status,401)
+ const cloudConfig=await(await api(desktopConfig)).json()
+ assert.equal(cloudConfig.assignment_provider_id,'web-provider')
+ assert.deepEqual(cloudConfig.providers.find(row=>row.id==='web-provider'),{id:'web-provider',name:'Web',model:'deepseek-flash',...providerTarget,has_key:true,needs_credential_upgrade:false})
+ assert.ok(!JSON.stringify(cloudConfig).includes(ephemeralKey))
+ const payload={text:'Example',provider_ids:['unknown']}
+ assert.equal((await api(desktopAnalyze,{auth:null,method:'POST',body:payload,headers:{Cookie:multiCookie,Origin:base}})).status,403)
+ const form=()=>{const data=new FormData();data.append('input',JSON.stringify(payload));data.append('attachments',new Blob(['example']), 'private-notice.png');return data}
+ r=await fetch(base+desktopAnalyze,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:form()})
+ assert.equal(r.status,400);assert.match((await r.json()).error,/请先确认/)
+ r=await fetch(base+desktopAnalyze,{method:'POST',headers:{Authorization:`Bearer ${token}`,'X-AI-Upload-Confirmed':'true'},body:form()})
+ assert.equal(r.status,400);assert.match((await r.json()).error,/识别服务商有变更/)
+ assert.ok(!(await(await api('/api/snapshot')).text()).includes('private-notice.png'))
+ assert.equal((await sync([op('edit-web-provider-model','provider','web-provider',{model:'deepseek-v4-flash'})])).status,200)
+ assert.equal((await(await api('/api/ai/credentials')).json()).credentials['web-provider'].has_key,true)
+ const changedTarget={...providerTarget,base_url:'https://other-provider.invalid/v1'}
+ assert.equal((await sync([op('edit-web-provider-target','provider','web-provider',changedTarget)])).status,200)
+ assert.deepEqual((await(await api('/api/ai/credentials')).json()).credentials['web-provider'],{...changedTarget,has_key:false,post_quantum:false})
+ assert.equal((await webCredential(credentialPath,'PUT',credentialBody)).status,409)
  assert.ok(!(await(await api('/api/snapshot')).text()).includes(ephemeralKey))
- r=await api(credentialPath,{method:'DELETE'});assert.equal(r.status,200);assert.deepEqual(await r.json(),{provider_id:'web-provider',has_key:false})
+ r=await webCredential(credentialPath,'DELETE');assert.equal(r.status,200);assert.deepEqual(await r.json(),{provider_id:'web-provider',has_key:false,post_quantum:false})
  assert.equal((await(await api('/api/ai/credentials')).json()).credentials['web-provider'].has_key,false)
- let credentialLimited=false;for(let i=0;i<14;i++){if((await api(credentialPath,{method:'DELETE'})).status===429)credentialLimited=true}assert.equal(credentialLimited,true)
+ let credentialLimited=false;for(let i=0;i<14;i++){if((await webCredential(credentialPath,'DELETE')).status===429)credentialLimited=true}assert.equal(credentialLimited,true)
  assert.equal((await sync([op('system-appearance','setting','theme',{value:'system'})])).status,200)
  assert.equal((await(await api('/api/snapshot')).json()).entities.find(row=>row.entity_type==='setting'&&row.entity_id==='theme').data.value,'system')
  assert.equal((await sync([op('invalid-appearance','setting','theme',{value:'unexpected-css'})])).status,400)

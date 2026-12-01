@@ -60,7 +60,7 @@ Payloads mirror database rows except where explicitly narrowed. Each entity has 
 - module_file_link: current fields excluding local paths.
 - setting: `{value}`, ID restricted to shared user-facing settings.
 - module_state: `{enabled}`, built-in modules only; external installation state stays local.
-- provider: `name,kind,base_url,model`, never api_key/has_key. ai_setting: `{value}` for provider selection.
+- provider: `name,kind,base_url,model`, never api_key/has_key. `kind` includes OpenRouter, OpenAI, Anthropic Claude and SiliconFlow through the shared [provider presets](../modules/assignment-import/provider-presets.json). ai_setting: `{value}` for provider selection.
 - recurring_series: database row fields including `rule_json,due_rule_json,status`, optional explicit `timezone`.
 - recurring_occurrence: `series_id,sequence_no,scheduled_at,due_at,state,assignment_id,overridden`.
 - calendar: `semester_id,week1_start_date`, entity ID is semester ID.
@@ -71,11 +71,17 @@ Remote application, cursor advancement and queue acknowledgements must be atomic
 
 An existing desktop begins an explicit baseline session before sending its initial entities. While any baseline is incomplete, cloud recurrence generation is paused, including snapshot and scheduled paths. Only the importing authorized device may import existing occurrence identifiers. Completing all initial pages ends the baseline and hands future generation to the cloud. A lost connection must not let a half-imported series generate duplicate assignments.
 
+### AI 服务商优先级
+
+首选沿用 `ai_setting/assignment_provider_id`。备用顺序通过 `ai_setting/assignment_fallback_provider_ids` 同步，`value` 为最多四个服务商 ID 的 JSON 字符串数组。服务器未声明 `ai_provider_fallback` 时，桌面延后发送该设置并保留原操作 ID。客户端每次发起识别时提供本次授权的有序服务商 ID，避免在路由变更后发送给未经本次确认的目标。
+
 ### 网页 AI 凭据管理
 
-授权设备可读取 `GET /api/ai/credentials` 的布尔配置状态，或通过 `PUT /api/ai/providers/:id/credential` 提交 `{api_key}` 替换密钥，`DELETE` 清除。服务商必须存在，写入要求同源授权、限流和 8KB 请求限制；响应不含密钥。
+授权设备可读取 `GET /api/ai/credentials` 的布尔配置状态，或通过 `PUT /api/ai/providers/:id/credential` 提交 `{api_key,kind,base_url}` 替换密钥，`DELETE` 清除。服务商必须存在，写入要求同源授权、限流和 8KB 请求限制；响应不含密钥。
 
-凭据以 AES-GCM（随机 12 字节 IV，服务商 ID 为附加认证数据）保存在私有 R2 前缀，使用 `AI_CREDENTIAL_ENCRYPTION_KEY` Secret 的 32 字节主密钥；不经 EntityStore、变更流、快照或业务备份。附件内容 API 限定 `content/<file-id>/` 前缀，不能读取凭据对象。旧 `AI_PROVIDER_KEYS` 只作为兼容来源；清除写入禁用标记，防止旧值复活。
+新凭据使用 Worker 原生 ML-KEM-768 封装共享密钥，并用 AES-256-GCM 加密 API Key。部署的封装密钥对由 Worker Secret `AI_CREDENTIAL_MLKEM_SEED` 派生。密文与封装结果放在私有 R2，只能用正确的密钥与服务商 ID、类型和规范化 API Base URL 解密。凭据对象独立于 EntityStore、变更流、快照与业务备份。附件内容 API 限定 `content/<file-id>/` 前缀。旧版目标绑定的 AES-GCM 密文仍可用于网页识别，在授权网页可用带条件的单次写入升级。未绑定目标的旧密文和 `AI_PROVIDER_KEYS` 需重新录入。清除写入禁用标记。
+
+桌面个人云模式是设备本机偏好。桌面通过已配对的设备授权读取云端服务商状态和优先级，并提交当前用户明确授权的调用顺序。显式确认的本机附件作为当次请求的临时数据供 Worker 识别，不写入 R2 附件库。桌面云端调用仅使用后量子保护的凭据。传输仍走 HTTPS，Worker 会在向服务商发请求时解密 Key。
 
 
 ## Drive references
@@ -85,3 +91,5 @@ File payloads additionally support `drive_id`, `drive_resource_key` (nullable), 
 Authenticated Drive API: `GET /api/drive/status`, `POST /api/drive/flows`, `POST /api/drive/flows/:id/poll`, `POST /api/drive/files/resolve`, `POST /api/drive/files/refresh`, `DELETE /api/drive/connection`. The public callback `GET /api/drive/callback` only completes a device-authorized, expiring state/PKCE flow; it cannot log into the application. Poll credentials are hashed and results are bound to the initiating device and consumed once. Grant-specific expiry uses 409, keeping the application's independent device session intact.
 
 Native commands are `drive_request` with an allowlisted action and `register_drive_files`. Explicit requests work while automatic sync is paused; new references are captured by the next baseline on resume. Names/access changes append `metadata_refreshed` history. Disconnection invalidates pending generations and deletes encrypted provider credentials but retains business references.
+
+同步变更页最多 500 条，整个 JSON 响应最多 2 MiB，包含操作确认列表。服务端可先返回操作确认，保留原游标并提示继续拉取。桌面遇到旧服务端回复超限时沿用操作 ID 并减小页数。网页导入按作业分组原子提交作业、关联与历史，同一网页会话内用相同审核内容重试时沿用原批次和记录 ID。

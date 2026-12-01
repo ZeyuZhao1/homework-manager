@@ -18,6 +18,7 @@ export function productionConfiguration(template, privateConfig, root) {
   if (Object.keys(privateConfig.vars || {}).some(key => /SECRET|TOKEN|KEY|PASSWORD/i.test(key))) throw new Error('Credentials must use Worker secrets, not configuration vars')
   return {
     ...template, ...privateConfig,
+    compatibility_flags: [...new Set([...(template.compatibility_flags || []), ...(privateConfig.compatibility_flags || [])])],
     main: resolve(root, 'cloud/src/index.ts'),
     assets: { ...template.assets, directory: resolve(root, 'dist') },
     durable_objects: template.durable_objects,

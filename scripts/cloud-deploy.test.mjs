@@ -8,7 +8,7 @@ import { outsideRepository, productionConfiguration, deploymentArguments } from 
 import { setupCloudDirectory } from './cloud-setup.mjs'
 
 test('deployment source paths are fixed and credentials cannot be configured as variables', () => {
-  const template = { main: 'src/index.ts', assets: { binding: 'ASSETS', run_worker_first: ['/api/*'] }, durable_objects: { bindings: [] }, migrations: [] }
+  const template = { main: 'src/index.ts', compatibility_flags: ['webcrypto_modern_algorithms', 'enable_request_signal'], assets: { binding: 'ASSETS', run_worker_first: ['/api/*'] }, durable_objects: { bindings: [] }, migrations: [] }
   const deployment = { name: 'synthetic-private-worker', account_id: 'a'.repeat(32), workers_dev: true, vars: { PUBLIC_ORIGIN: 'https://service.example.test' }, r2_buckets: [{ binding: 'FILES', bucket_name: 'synthetic-private-bucket' }] }
   const root = resolve('synthetic-checkout')
   const result = productionConfiguration(template, deployment, root)
@@ -26,6 +26,8 @@ test('deployment source paths are fixed and credentials cannot be configured as 
   assert.deepEqual(protectedAssets.assets.run_worker_first, ['/api/*'])
   assert.equal(protectedAssets.logpush, false)
   assert.equal(protectedAssets.preview_urls, false)
+  const flagged = productionConfiguration(template, { ...deployment, compatibility_flags: ['nodejs_compat'] }, root)
+  assert.deepEqual(flagged.compatibility_flags, ['webcrypto_modern_algorithms', 'enable_request_signal', 'nodejs_compat'])
 })
 
 test('deployment and secret commands require explicit targets and accept no credential arguments', () => {

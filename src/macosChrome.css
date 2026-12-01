@@ -145,7 +145,14 @@
 .app-shell[data-native-chrome] .overview-selectors .overview-tabs { flex-basis: min(100%, 210px); }
 .app-shell[data-native-chrome] .overview-selectors .overview-layout { flex-basis: min(100%, 120px); }
 .app-shell[data-native-chrome] .overview-selectors button { min-width: 0; min-height: 0; padding: 0 3px; font-size: 13px; }
-.app-shell[data-native-chrome] .overview-meta .overview-all button { min-height: 32px; padding: 0 13px; font-size: 13px; }
+.app-shell[data-native-chrome] .overview-meta .overview-all { flex: 0 0 auto; }
+.app-shell[data-native-chrome] .overview-meta .overview-all button {
+  min-block-size: 34px;
+  min-inline-size: 128px;
+  padding-inline: 18px;
+  font-size: 13px;
+  white-space: nowrap;
+}
 .app-shell[data-native-chrome] .overview-body {
   flex: 1;
   min-height: 0;

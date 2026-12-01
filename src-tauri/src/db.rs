@@ -181,6 +181,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<AppState, String> {
          CREATE INDEX IF NOT EXISTS module_file_links_by_owner ON module_file_links(module_id,owner_type,owner_id);
          "
     ).map_err(|e| e.to_string())?;
+    create_history_indexes(&conn)?;
     crate::import_sync::initialize(&conn)?;
 
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM semesters", [], |r| r.get(0)).map_err(|e| e.to_string())?;
@@ -239,12 +240,17 @@ pub fn course_identifiers(conn: &Connection) -> Result<Vec<(String,String,String
 }
 
 #[tauri::command]
-pub fn load_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+pub async fn load_snapshot(app: tauri::AppHandle) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || read_snapshot(&app)).await.map_err(|_| "读取作业数据的任务意外退出")?
+}
+
+static SNAPSHOT_READS: Mutex<()> = Mutex::new(());
+
+fn read_snapshot(app: &tauri::AppHandle) -> Result<Snapshot, String> {
+    let _snapshot = SNAPSHOT_READS.lock().map_err(|_| "无法读取作业快照")?;
+    let state = crate::initialize_app(app)?;
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     crate::modules::before_snapshot(&mut conn)?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    crate::course_paths::migrate(&tx)?;
-    tx.commit().map_err(|e| e.to_string())?;
     let semesters = conn.prepare("SELECT id,name,source_root FROM semesters ORDER BY name DESC").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(Semester { id: r.get(0)?, name: r.get(1)?, source_root: r.get(2)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
@@ -260,29 +266,19 @@ pub fn load_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
         let (id,key,value) = row.map_err(|e| e.to_string())?;
         custom_fields.entry(id).or_default().insert(key,value);
     }
+    drop(stmt);
     for assignment in &mut assignments { assignment.custom_fields = custom_fields.remove(&assignment.id).unwrap_or_default(); }
     let mut files = conn.prepare("SELECT f.id,f.path,s.name,s.cloud_version IS NOT NULL,s.drive_id,s.drive_resource_key,coalesce(s.drive_unavailable,0),s.mime FROM file_assets f LEFT JOIN sync_files s ON s.id=f.id ORDER BY f.path").map_err(|e| e.to_string())?
-        .query_map([], |r| { let path: String = r.get(1)?; Ok(FileAsset { id:r.get(0)?, missing: !path.starts_with("gdrive:") && !std::path::Path::new(&path).is_file(), path, name:r.get(2)?, cloud_available:r.get(3)?, drive_id:r.get(4)?, drive_resource_key:r.get(5)?, drive_unavailable:r.get(6)?, mime:r.get(7)? }) }).map_err(|e| e.to_string())?
+        .query_map([], |r| { let path: String = r.get(1)?; Ok(FileAsset { id:r.get(0)?, missing: false, path, name:r.get(2)?, cloud_available:r.get(3)?, drive_id:r.get(4)?, drive_resource_key:r.get(5)?, drive_unavailable:r.get(6)?, mime:r.get(7)? }) }).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
-    for file in &mut files {
-        match crate::course_paths::resolve(&conn, &file.path) {
-            Ok(path) => { file.path = path; file.missing = !file.path.starts_with("gdrive:") && !std::path::Path::new(&file.path).is_file(); }
-            Err(_) => file.missing = true,
+    let local_paths: HashMap<_, _> = files.iter_mut().filter_map(|file| {
+        let stored = file.path.clone();
+        match crate::course_paths::resolve(&conn, &stored) {
+            Ok(path) => { file.path = path; }
+            Err(_) => { file.missing = true; return None; }
         }
-    }
-    for file in files.iter().filter(|file| !file.missing && file.drive_id.is_none()) {
-        let Ok(metadata) = std::fs::metadata(&file.path) else { continue };
-        let Ok(modified) = metadata.modified() else { continue };
-        let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) else { continue };
-        let modified_at_ms = duration.as_millis() as i64;
-        let current = (metadata.len() as i64, modified_at_ms);
-        let previous = conn.query_row("SELECT file_size,modified_at_ms FROM file_history WHERE file_id=?1 AND file_size IS NOT NULL AND modified_at_ms IS NOT NULL ORDER BY occurred_at DESC,rowid DESC LIMIT 1", [&file.id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional().map_err(|e| e.to_string())?;
-        match previous {
-            None => crate::files::record_file_history(&conn,&file.id,"","","tracking_started",&file.path,"开始记录文件大小和修改时间")?,
-            Some(old) if old != current => crate::files::record_file_history(&conn,&file.id,"","","content_changed",&file.path,&format!("文件状态发生变化（原大小 {} 字节）",old.0))?,
-            _ => {}
-        }
-    }
+        (!file.path.starts_with("gdrive:")).then(|| (file.id.clone(), stored))
+    }).collect();
     let links = conn.prepare("SELECT id,assignment_id,file_id,role,page,chapter,problem,note FROM assignment_files").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(FileLink { id:r.get(0)?,assignment_id:r.get(1)?,file_id:r.get(2)?,role:r.get(3)?,page:r.get(4)?,chapter:r.get(5)?,problem:r.get(6)?,note:r.get(7)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
@@ -299,17 +295,82 @@ pub fn load_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
         rename.old_path = crate::course_paths::resolve(&conn, &rename.old_path).unwrap_or_else(|_| rename.old_path.clone());
         rename.new_path = crate::course_paths::resolve(&conn, &rename.new_path).unwrap_or_else(|_| rename.new_path.clone());
     }
+    let mut recent_values: HashMap<String,Vec<String>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT field,value FROM (SELECT field,value,used_at,rowid,row_number() OVER (PARTITION BY field ORDER BY used_at DESC,rowid DESC) AS rank FROM recent_values) WHERE rank <= 12 ORDER BY used_at DESC,rowid DESC").map_err(|e| e.to_string())?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e| e.to_string())? {
+            let (field,value) = row.map_err(|e| e.to_string())?;
+            recent_values.entry(field).or_default().push(value);
+        }
+    }
+    let settings = current_settings(&conn)?;
+    drop(conn);
+
+    // A slow disk or a disconnected network mount must not hold up unrelated writes.
+    let observed_files: Vec<_> = files.iter_mut().filter_map(|file| {
+        let stored = local_paths.get(&file.id)?;
+        let metadata = std::fs::metadata(&file.path).ok().filter(|metadata| metadata.is_file());
+        file.missing = metadata.is_none();
+        let metadata = metadata?;
+        let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some((file.id.clone(), file.path.clone(), stored, (metadata.len() as i64, modified.as_millis() as i64)))
+    }).collect();
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    for (file_id, resolved, stored, current) in observed_files {
+        let previous = conn.query_row("SELECT file_size,modified_at_ms FROM file_history WHERE file_id=?1 AND file_size IS NOT NULL AND modified_at_ms IS NOT NULL ORDER BY occurred_at DESC,rowid DESC LIMIT 1",
+            [&file_id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional().map_err(|e| e.to_string())?;
+        let (event, detail) = match previous {
+            None => ("tracking_started", "开始记录文件大小和修改时间".to_owned()),
+            Some(old) if old != current => ("content_changed", format!("文件状态发生变化（原大小 {} 字节）",old.0)),
+            _ => continue,
+        };
+        let stored_now = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [&file_id], |r| r.get::<_,String>(0)).optional().map_err(|e| e.to_string())?;
+        if stored_now.as_ref() != Some(stored) || crate::course_paths::resolve(&conn, stored).as_ref() != Ok(&resolved) { continue; }
+        conn.execute("INSERT INTO file_history(id,file_id,event_type,path,details,file_size,modified_at_ms,occurred_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![Uuid::new_v4().to_string(), file_id, event, resolved, detail, current.0, current.1, now()]).map_err(|e| e.to_string())?;
+    }
     let file_history = conn.prepare("SELECT id,file_id,link_id,assignment_id,assignment_title,event_type,path,details,file_size,modified_at_ms,occurred_at FROM file_history ORDER BY occurred_at DESC,rowid DESC LIMIT 1000").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(FileHistoryEvent { id:r.get(0)?,file_id:r.get(1)?,link_id:r.get(2)?,assignment_id:r.get(3)?,assignment_title:r.get(4)?,event_type:r.get(5)?,path:r.get(6)?,details:r.get(7)?,file_size:r.get(8)?,modified_at_ms:r.get(9)?,occurred_at:r.get(10)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
-    let mut recent_values: HashMap<String,Vec<String>> = HashMap::new();
-    let mut stmt = conn.prepare("SELECT field,value FROM recent_values ORDER BY used_at DESC,rowid DESC").map_err(|e| e.to_string())?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e| e.to_string())? {
-        let (field,value) = row.map_err(|e| e.to_string())?;
-        let values = recent_values.entry(field).or_default();
-        if values.len() < 12 { values.push(value); }
-    }
-    Ok(Snapshot { semesters,courses,assignments,files,links,module_file_links,common_files,renames,file_history,settings:current_settings(&conn)?,recent_values })
+    Ok(Snapshot { semesters,courses,assignments,files,links,module_file_links,common_files,renames,file_history,settings,recent_values })
+}
+
+fn create_history_indexes(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS file_history_by_time ON file_history(occurred_at);
+        CREATE INDEX IF NOT EXISTS file_history_by_file_signature ON file_history(file_id,occurred_at)
+        WHERE file_size IS NOT NULL AND modified_at_ms IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS recent_values_by_field_time ON recent_values(field,used_at DESC);").map_err(|error| error.to_string())
+}
+
+#[derive(Serialize)]
+pub struct FileHistoryPage {
+    items: Vec<FileHistoryEvent>,
+    next_before: Option<String>,
+}
+
+#[tauri::command]
+pub fn file_history_page(state: State<'_, AppState>, file_id: String, before: Option<String>) -> Result<FileHistoryPage, String> {
+    let conn = state.db.lock().map_err(|error| error.to_string())?;
+    read_file_history_page(&conn, &file_id, before.as_deref())
+}
+
+fn read_file_history_page(conn: &Connection, file_id: &str, before: Option<&str>) -> Result<FileHistoryPage, String> {
+    let anchor = match before {
+        Some(id) => Some(conn.query_row("SELECT occurred_at,rowid FROM file_history WHERE file_id=?1 AND id=?2", params![file_id,id],
+            |row| Ok((row.get::<_,String>(0)?, row.get::<_,i64>(1)?))).optional().map_err(|error| error.to_string())?
+            .ok_or("历史记录已变化，请重新打开文件历史")?),
+        None => None,
+    };
+    let (time, row_id) = match &anchor { Some((time, row_id)) => (Some(time.as_str()), Some(*row_id)), None => (None, None) };
+    let mut query = conn.prepare("SELECT id,file_id,link_id,assignment_id,assignment_title,event_type,path,details,file_size,modified_at_ms,occurred_at
+        FROM file_history WHERE file_id=?1 AND (?2 IS NULL OR (occurred_at,rowid) < (?2,?3))
+        ORDER BY occurred_at DESC,rowid DESC LIMIT 51").map_err(|error| error.to_string())?;
+    let mut items = query.query_map(params![file_id,time,row_id], |r| Ok(FileHistoryEvent {
+        id:r.get(0)?, file_id:r.get(1)?, link_id:r.get(2)?, assignment_id:r.get(3)?, assignment_title:r.get(4)?,
+        event_type:r.get(5)?, path:r.get(6)?, details:r.get(7)?, file_size:r.get(8)?, modified_at_ms:r.get(9)?, occurred_at:r.get(10)?,
+    })).map_err(|error| error.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|error| error.to_string())?;
+    let next_before = if items.len() > 50 { items.truncate(50); items.last().map(|event| event.id.clone()) } else { None };
+    Ok(FileHistoryPage { items, next_before })
 }
 
 pub(crate) fn create_generated_assignment(conn: &Connection, mut payload: Assignment) -> Result<String, String> {
@@ -575,6 +636,7 @@ fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
     // Initialize module schemas and migration logic against an isolated temporary directory.
     // Existing user prompts and the live connection remain untouched until all checks succeed.
     crate::modules::initialize(&staged,&stage.0)?;
+    create_history_indexes(&staged)?;
     crate::sync::migrate(&staged)?;
     let tx = staged.unchecked_transaction().map_err(|e| e.to_string())?;
     crate::course_paths::migrate(&tx)?;
@@ -591,6 +653,25 @@ fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_history_page_is_scoped_and_resumes_at_same_timestamp() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE file_history(id TEXT PRIMARY KEY,file_id TEXT,link_id TEXT,assignment_id TEXT,assignment_title TEXT,event_type TEXT,path TEXT,details TEXT,file_size INTEGER,modified_at_ms INTEGER,occurred_at TEXT);
+            CREATE TABLE recent_values(field TEXT,value TEXT,used_at TEXT);").unwrap();
+        create_history_indexes(&conn).unwrap();
+        for id in 0..55 {
+            conn.execute("INSERT INTO file_history VALUES (?1,'file','','','','linked','note.pdf','',NULL,NULL,'2026-11-30T10:00:00')", [id.to_string()]).unwrap();
+        }
+        conn.execute("INSERT INTO file_history VALUES ('other','another','','','','linked','note.pdf','',NULL,NULL,'2026-12-01T10:00:00')", []).unwrap();
+        let first = read_file_history_page(&conn, "file", None).unwrap();
+        assert_eq!(first.items.len(), 50);
+        assert_eq!(first.items[0].id, "54");
+        let second = read_file_history_page(&conn, "file", first.next_before.as_deref()).unwrap();
+        assert_eq!(second.items.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(), ["4", "3", "2", "1", "0"]);
+        assert!(second.next_before.is_none());
+        assert!(read_file_history_page(&conn, "file", Some("other")).is_err());
+    }
+
     fn legacy_schema(conn:&Connection) {
         conn.execute_batch("PRAGMA foreign_keys=ON;
          PRAGMA journal_mode=WAL;

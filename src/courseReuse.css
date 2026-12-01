@@ -1,0 +1,6 @@
+.semester-reuse-courses { display: grid; gap: 8px; }
+.semester-reuse-course { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.semester-reuse-course > .checkbox-label:first-child { font-weight: 650; }
+.semester-reuse-plan { border-top: 1px solid var(--border); margin-top: 6px; padding-block-start: 6px; }
+.course-settings-with-template { display: flex; align-items: center; gap: 6px; }
+.course-settings-with-template > .course-settings-row { flex: 1; min-width: 0; }

@@ -215,10 +215,13 @@ static NSView *HBButtonSurface(NSButton *button) {
     scroll.autohidesScrollers = YES;
     scroll.drawsBackground = NO;
     _addCourse = [NSButton buttonWithTitle:@"添加课程" target:self action:@selector(addCourseAction:)];
-    _addCourse.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
+    _addCourse.controlSize = NSControlSizeSmall;
+    _addCourse.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    _addCourse.toolTip = @"添加课程";
     _addCourse.image = [NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:nil];
     _addCourse.imagePosition = NSImageLeft;
     _addCourse.imageHugsTitle = YES;
+    _addCourse.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightMedium];
     _themeButton = [NSButton buttonWithTitle:@"" target:self action:@selector(showAppearanceMenu:)];
     _themeButton.image = [NSImage imageWithSystemSymbolName:@"circle.lefthalf.filled" accessibilityDescription:nil];
     _themeButton.imagePosition = NSImageOnly;
@@ -237,11 +240,12 @@ static NSView *HBButtonSurface(NSButton *button) {
         [scroll.topAnchor constraintEqualToAnchor:_semesters.bottomAnchor constant:12],
         [scroll.leadingAnchor constraintEqualToAnchor:sideView.leadingAnchor constant:6],
         [scroll.trailingAnchor constraintEqualToAnchor:sideView.trailingAnchor constant:-6],
-        [scroll.bottomAnchor constraintEqualToAnchor:addCourseSurface.topAnchor constant:-12],
+        [scroll.bottomAnchor constraintEqualToAnchor:themeSurface.topAnchor constant:-12],
         [addCourseSurface.leadingAnchor constraintEqualToAnchor:sideView.leadingAnchor constant:12],
-        [addCourseSurface.trailingAnchor constraintEqualToAnchor:themeSurface.leadingAnchor constant:-8],
-        [addCourseSurface.bottomAnchor constraintEqualToAnchor:themeSurface.bottomAnchor],
-        [addCourseSurface.heightAnchor constraintEqualToAnchor:themeSurface.heightAnchor],
+        [addCourseSurface.widthAnchor constraintEqualToConstant:108],
+        [addCourseSurface.trailingAnchor constraintLessThanOrEqualToAnchor:themeSurface.leadingAnchor constant:-8],
+        [addCourseSurface.centerYAnchor constraintEqualToAnchor:themeSurface.centerYAnchor],
+        [addCourseSurface.heightAnchor constraintEqualToConstant:30],
         [themeSurface.trailingAnchor constraintEqualToAnchor:sideView.trailingAnchor constant:-12],
         [themeSurface.bottomAnchor constraintEqualToAnchor:sideView.safeAreaLayoutGuide.bottomAnchor constant:-12],
         [themeSurface.widthAnchor constraintEqualToConstant:36],
@@ -726,10 +730,17 @@ static NSView *HBButtonSurface(NSButton *button) {
     self.searchItem.enabled = !self.blocked && self.showSearch;
     self.searchItem.searchField.enabled = self.searchItem.enabled;
     self.addItem.enabled = !self.blocked && self.showAdd && self.canAdd;
+    NSString *addLabel = [state[@"view"] isEqual:@"plans"] ? @"新建周期计划" : @"新建作业";
+    if (self.addItem && ![self.addItem.label isEqualToString:addLabel]) {
+        self.addItem.label = addLabel;
+        self.addItem.paletteLabel = addLabel;
+        self.addItem.toolTip = addLabel;
+        self.addItem.image = [NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:addLabel];
+    }
     NSNumber *reset = [state[@"searchReset"] isKindOfClass:NSNumber.class] ? state[@"searchReset"] : @0;
-    if (self.lastReset && ![self.lastReset isEqualToNumber:reset]) {
+    if (![self.lastReset isEqualToNumber:reset]) {
         [self.searchItem.searchField abortEditing];
-        self.searchItem.searchField.stringValue = @"";
+        self.searchItem.searchField.stringValue = [state[@"searchText"] isKindOfClass:NSString.class] ? state[@"searchText"] : @"";
     }
     self.lastReset = reset;
     if (self.pendingSearchFocus && self.searchItem.enabled) {

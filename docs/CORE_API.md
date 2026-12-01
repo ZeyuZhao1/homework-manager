@@ -358,7 +358,7 @@ interface RenamePreview {
 interface Provider {
   id: string
   name: string
-  kind: 'bailian' | 'deepseek' | 'gemini' | 'custom'
+  kind: 'bailian' | 'deepseek' | 'gemini' | 'openrouter' | 'openai' | 'anthropic' | 'siliconflow' | 'custom'
   base_url: string
   model: string
   has_key: boolean
@@ -376,7 +376,11 @@ interface ModuleConfig {
 }
 ```
 
-`has_key` 只表示凭据管理器中是否存在密码，不会返回真实密钥。编辑已有服务商时可把 `api_key` 留空以保留旧密钥；新服务商必须提供密钥。
+`has_key` 表示存在绑定到当前服务商类型和 API Base URL 的凭据。只改名称或模型可以留空保留密钥。更换地址或协议后需重新填写密钥才能识别。
+
+桌面配置返回 `assignment_fallback_provider_ids: string[]`，可在 `save_routing` 的 payload 同时保存首选和备用顺序。旧客户端省略此字段时保留已配置的备用顺序。桌面识别和 `POST /api/ai/analyze` 可传 `provider_ids`，对照当前路由验证本次可尝试的服务商及顺序，路由过期时要求重新打开导入。省略它时沿用单服务商行为。成功结果可通过 `provider_id` 标识实际服务商。
+
+桌面内置 `assignment.extract` 可传 `request_id` UUID。对应的 `cancel_assignment_analysis` 接收 `{ requestId }`，中止客户端识别并尝试清理已上传临时文件。
 
 ### 8.2 配置服务
 
@@ -517,3 +521,20 @@ try {
 `action` 仅允许 `status`、`start`、`poll`、`resolve`、`refresh`、`disconnect`，不能传任意网址或请求路径。读取网页服务时使用已有设备授权；设备凭据不返回前端。
 
 Drive 引用可通过原有 `linkFile` / `linkFilesBatch` 关联并设置用途、页码、章节、题号；`openFile` 在外部浏览器打开经过校验的 Drive URL。关联不创建云端内容版本，不能用于文件系统改名、定位、上传/下载或 AI 附件读取。名称和可访问状态变化记录 `metadata_refreshed` 历史。
+
+### 按文件读取审计历史
+
+桌面 `file_history_page` 接收 `{ fileId, before }`，`before` 为空时返回最新一页。返回 `{ items, next_before }`，每页最多 50 条，续页以同文件上一页返回的事件 ID 为锚点。文件管理界面用它查询全局快照近期历史之外的记录。
+
+## 作业计划、本机提醒、文件批量修复和课程复用
+
+- 计划开始时间通过作业 `custom_fields["homeworkbook.planned_start_at"]` 保存本地日期时间，沿用作业同步和备份。该保留字段计入 40 个字段的上限，设置计划时间时还可填写 39 个自定义字段。
+- 桌面 `get_assignment_reminders`、`refresh_assignment_reminders` 和 `save_assignment_reminders` 返回 `{settings,mode,permission,scheduled}`。保存接收 `{settings:{on_start,due_minutes,show_title}}`。权限申请由用户点击保存启用触发。提醒设置在本机配置文件中。
+- 桌面 `preview_batch_relink` 接收 `{directory,fileIds}`，返回规范化目录、候选和受影响记录。 `apply_batch_relink` 接收 `{directory,entries}`，每项带旧引用、旧解析路径、候选和扫描签名。核心重新校验关联、路径、文件状态和占用冲突，事务提交和记录 `relocated`。
+- 桌面 `read_course_template`、`write_course_template` 按 `courseId` 读取或保存提交平台、链接、提交说明与命名要求，写入参数含 `template`。 `preview_semester_reuse` 接收 `{sourceSemesterId}` 并返回源数据修订号和可复制项。 `apply_semester_reuse` 接收 `{payload}`，校验修订号、目标课程冲突和新周期日期，返回学期 ID 和创建数量。所选内容在一个 SQLite 事务中写入，周期复制为暂停状态。
+
+## 已配对桌面通过个人云识别
+
+- `get_cloud_ai_config` 读取已配对云端的服务商状态、首选与备用顺序。Worker 路由为 `GET /api/ai/desktop/config`，由桌面设备 Bearer 授权。客户端只接收配置和凭据可用状态。
+- `analyze_assignment_in_cloud` 接收 `{payload:{text,paths,request_id,provider_ids,confirm_upload,timezone}}`，通过 `POST /api/ai/desktop/analyze` 转发。无附件使用 JSON；附件使用受限 multipart 的 `input` JSON 和重复 `attachments` 文件字段，并要求 `X-AI-Upload-Confirmed: true`。使用同一取消命令，响应仍为待审核草稿。
+- `POST /api/ai/providers/:id/credential/upgrade` 从已授权的同源网页提交 `{kind,base_url}`，核对目标地址后升级旧密文。云端凭据不会进入桌面 API 参数、快照或备份。

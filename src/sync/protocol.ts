@@ -78,12 +78,18 @@ export const syncLimits = {
   pageSize: 500,
   maxFileBytes: 20 * 1024 * 1024,
   maxBodyBytes: 2 * 1024 * 1024,
+  maxFieldCodeUnits: 100_000,
 } as const
+
+export function oversizedSyncTextField(data: EntityData | null): string | undefined {
+  return Object.entries(data ?? {}).find(([, value]) => typeof value === 'string' && value.length > syncLimits.maxFieldCodeUnits)?.[0]
+}
 
 /** AI returns suggestions only; callers must review before saving assignments. */
 export interface AiAnalyzeRequest {
   text: string
   file_ids?: string[]
+  provider_ids?: string[]
   /** IANA timezone for relative dates; defaults to Asia/Shanghai. */
   timezone?: string
 }

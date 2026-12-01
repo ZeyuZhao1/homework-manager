@@ -520,6 +520,69 @@ fn save_recurring_series(conn: &mut Connection, mut payload: SeriesInput) -> Res
     Ok(payload.id)
 }
 
+pub(crate) fn series_for_reuse(conn: &Connection, course_id: &str) -> Result<Vec<SeriesInput>, String> {
+    let mut statement = conn.prepare("SELECT id FROM recurring_series WHERE course_id=?1 AND status IN ('active','paused') ORDER BY name,id").map_err(|error| error.to_string())?;
+    let ids = statement.query_map([course_id], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+    ids.into_iter().map(|id| load_series(conn, &id).map(|series| series.input)).collect()
+}
+
+pub(crate) fn reuse_week1(conn: &Connection, semester_id: &str, week1: &str) -> Result<(), String> {
+    let current: Option<String> = conn.query_row("SELECT week1_start_date FROM recurring_semester_calendars WHERE semester_id=?1", [semester_id], |row| row.get(0)).optional().map_err(|error| error.to_string())?;
+    if let Some(current) = current {
+        return if current == week1 { Ok(()) } else { Err("目标学期已有其他教学周起点，请使用现有日期".into()) };
+    }
+    save_semester_calendar(conn, semester_id.to_owned(), week1.to_owned())
+}
+
+/// Inserts only the reviewed rule. The normal recurring module owns activation and occurrence creation.
+pub(crate) fn copy_series_paused(
+    conn: &Connection,
+    mut input: SeriesInput,
+    course_id: &str,
+    semester_id: &str,
+    start_at: Option<&str>,
+    end_at: Option<&str>,
+) -> Result<(), String> {
+    let rule = serde_json::from_value::<RecurrenceRule>(input.rule.clone()).map_err(|_| "旧周期规则格式无效")?;
+    let start = || -> Result<NaiveDateTime, String> {
+        let value = parse_dt(start_at.ok_or("请填写新周期的起算时间")?)?;
+        if !(1900..=2199).contains(&value.year()) { return Err("新周期起算年份须为 1900 至 2199".into()); }
+        Ok(value)
+    };
+    match rule {
+        RecurrenceRule::Timed { .. } => input.rule["start_at"] = Value::String(format_dt(start()?)),
+        RecurrenceRule::Sequence { .. } => input.rule["first_at"] = Value::String(format_dt(start()?)),
+        RecurrenceRule::AcademicWeek { .. } => input.rule["semester_id"] = Value::String(semester_id.to_owned()),
+        RecurrenceRule::CustomDates { dates } => {
+            let new_first = start()?;
+            let old_dates = dates.iter().map(|value| parse_dt(value)).collect::<Result<Vec<_>, _>>()?;
+            let old_first = old_dates.iter().min().ok_or("旧周期缺少自定义日期")?;
+            let shifted = old_dates.iter().map(|value| {
+                new_first.checked_add_signed(*value - *old_first).filter(|date| (1900..=2199).contains(&date.year()))
+                    .map(format_dt).ok_or("平移后的自定义日期超出支持范围")
+            }).collect::<Result<Vec<_>, _>>()?;
+            input.rule["dates"] = serde_json::to_value(shifted).map_err(|error| error.to_string())?;
+        }
+    }
+    input.course_id = course_id.to_owned();
+    input.end_at = end_at.map(str::to_owned);
+    if let Some(end) = end_at {
+        if !(1900..=2199).contains(&parse_dt(end)?.year()) { return Err("新周期结束年份须为 1900 至 2199".into()); }
+    }
+    let (rule, due_rule) = validate_series(conn, &input)?;
+    let series = SeriesRecord { input, status: "paused".into() };
+    let candidates = candidate_dates(conn, &series, &rule)?;
+    for (_, scheduled) in candidates {
+        if !(1900..=2199).contains(&scheduled.year()) { return Err("新周期生成日期超出支持范围，请缩短周期".into()); }
+        due_for(scheduled, &due_rule)?;
+    }
+    let input = series.input;
+    conn.execute("INSERT INTO recurring_series(id,course_id,name,title_template,description,submission_label,submission_url,submission_notes,rule_json,due_rule_json,max_occurrences,end_at,status,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'paused',?13,?13)",
+        params![Uuid::new_v4().to_string(),course_id,input.name,input.title_template,input.description,input.submission_label,input.submission_url,input.submission_notes,input.rule.to_string(),input.due_rule.to_string(),input.max_occurrences,input.end_at,db::now()]).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn set_recurring_series_state(conn: &mut Connection, id: String, status: String) -> Result<(), String> {
     if !["active","paused","ended","archived"].contains(&status.as_str()) { return Err("无效的周期状态".into()); }
     conn.execute("UPDATE recurring_series SET status=?2,updated_at=?3 WHERE id=?1", params![id,status,db::now()]).map_err(|e| e.to_string())?;

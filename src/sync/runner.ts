@@ -11,8 +11,9 @@ export function createSyncRunner(adapter: { status(): Promise<SyncStatus>; now()
       try {
         const status = await adapter.status()
         if (stopped || !status.enabled || !status.connected) return
-        await adapter.now()
-        if (!stopped) refreshed()
+        // A later page can fail after an earlier page already updated the local database.
+        const result = await adapter.now().catch(() => stopped ? undefined : adapter.status())
+        if (!stopped && result && result.cursor !== status.cursor) refreshed()
       } catch {
         // The native service persists its last error for Settings. Avoid repeated toasts.
       } finally { running = false }

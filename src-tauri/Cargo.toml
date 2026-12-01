@@ -37,6 +37,9 @@ keyring = { version = "3.6.3", features = ["apple-native"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+notify-rust = "4.19"
+
 [profile.release]
 opt-level = "z"
 lto = true

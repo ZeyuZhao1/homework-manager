@@ -3,6 +3,7 @@ use crate::db::AppState;
 #[path = "../../modules/registry.rs"]
 mod builtin_registry;
 pub use builtin_registry::assignment_import;
+pub(crate) use builtin_registry::recurring_assignments;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

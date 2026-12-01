@@ -1,7 +1,7 @@
 #[path = "assignment-import/backend.rs"]
 pub mod assignment_import;
 #[path = "recurring-assignments/backend.rs"]
-mod recurring_assignments;
+pub(crate) mod recurring_assignments;
 
 use crate::modules::BuiltinModuleRegistration;
 

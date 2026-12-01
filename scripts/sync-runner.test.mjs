@@ -23,9 +23,29 @@ test('automatic rounds do not overlap and stopping suppresses late UI updates', 
   assert.equal(refreshes,0)
   await runner.tick(); assert.equal(requests,1)
 })
-test('successful synchronization announces refreshed state and retries after a network failure', async () => {
+test('remote changes announce refreshed state and network failures are retried', async () => {
   let requests=0,refreshes=0
-  const runner=createSyncRunner({status:async()=>({enabled:true,connected:true}),now:async()=>{if(++requests===1)throw new Error('temporary')}},()=>{refreshes++})
+  const runner=createSyncRunner({status:async()=>({enabled:true,connected:true,cursor:0}),now:async()=>{if(++requests===1)throw new Error('temporary');return {cursor:1}}},()=>{refreshes++})
   await runner.tick(); await runner.tick()
   assert.equal(requests,2);assert.equal(refreshes,1)
+})
+
+test('an idle automatic round does not request a snapshot even when sync time changes', async () => {
+  let refreshes = 0
+  const runner = createSyncRunner({
+    status: async () => ({ enabled: true, connected: true, cursor: 8, last_synced_at: null }),
+    now: async () => ({ cursor: 8, last_synced_at: '2026-11-30T00:00:00Z' }),
+  }, () => { refreshes++ })
+  await runner.tick()
+  assert.equal(refreshes, 0)
+})
+
+test('a failed later page still announces earlier committed pages', async () => {
+  let cursor = 0, refreshes = 0
+  const runner = createSyncRunner({
+    status: async () => ({ enabled: true, connected: true, cursor }),
+    now: async () => { cursor = 2; throw new Error('later page failed') },
+  }, () => { refreshes++ })
+  await runner.tick()
+  assert.equal(refreshes, 1)
 })

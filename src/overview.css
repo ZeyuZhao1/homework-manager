@@ -73,3 +73,6 @@
   .overview-selectors .overview-tabs { flex-basis: 182px; }
   .overview-selectors .overview-layout { flex-basis: 116px; }
 }
+
+.overview-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.overview-summary .text-link { min-height: 28px; font: inherit; }

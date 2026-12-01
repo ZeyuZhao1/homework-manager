@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { ChevronRight, ChevronDown, ChevronUp, Cloud, ExternalLink, FileText, Folder, FolderOpen, History, Link2, Monitor, Pencil, Plus, Puzzle, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react'
 import { service } from './service'
@@ -15,7 +15,13 @@ import { SyncSettings } from './sync/SyncSettings'
 import './mobileSurfaces.css'
 import './fileRelations.css'
 import './workspacePages.css'
+import type { SemesterReuseResult } from './courseReuseModel'
 import { FileTransferActions } from './sync/FileTransferActions'
+
+const ReminderSettingsCard = lazy(() => import('./remindersUi').then(module => ({ default: module.ReminderSettingsCard })))
+const BatchRelinkDialog = lazy(() => import('./BatchRelinkDialog').then(module => ({ default: module.BatchRelinkDialog })))
+const CourseTemplateDialog = lazy(() => import('./CourseReuse').then(module => ({ default: module.CourseTemplateDialog })))
+const SemesterReuseDialog = lazy(() => import('./CourseReuse').then(module => ({ default: module.SemesterReuseDialog })))
 
 type FileIndex = { links: Snapshot['links']; moduleLinks: Snapshot['module_file_links']; commonFiles: Snapshot['common_files']; events: Snapshot['file_history']; courses: Course[]; courseIds: Set<string> }
 
@@ -44,9 +50,10 @@ function FileRelations({ file, relations, assignments, onOpenAssignment }: { fil
   </details>
 }
 
-export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { snapshot: Snapshot; onRelink: (file: FileAsset) => void; onOpenAssignment: (id: string) => void; onUndo: (id: string) => void }) {
+export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo, onBatchApplied }: { snapshot: Snapshot; onBatchApplied: (count: number) => Promise<void>; onRelink: (file: FileAsset) => void; onOpenAssignment: (id: string) => void; onUndo: (id: string) => void }) {
   const [query, setQuery] = useState('')
   const [missingOnly, setMissingOnly] = useState(false)
+  const [repairIds, setRepairIds] = useState<string[] | null>(null)
   const [typeFilter, setTypeFilter] = useState('')
   const [courseFilter, setCourseFilter] = useState('')
   const [connected, setConnected] = useState(false)
@@ -59,6 +66,23 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
     return () => { active = false; window.removeEventListener('homeworkbook:sync-settings-changed', update) }
   }, [])
   const [historyFileId, setHistoryFileId] = useState('')
+  const [historyPage, setHistoryPage] = useState<{ items: Snapshot['file_history']; next: string | null; loading: boolean; error: string }>({ items: [], next: null, loading: false, error: '' })
+  const historyRequest = useRef(0)
+  const fetchHistory = async (fileId: string, before: string | null) => {
+    const request = ++historyRequest.current
+    setHistoryPage(current => ({ items: before ? current.items : [], next: before, loading: true, error: '' }))
+    try {
+      const page = await service.fileHistoryPage(fileId, before)
+      if (request === historyRequest.current) setHistoryPage(current => ({ items: before ? [...current.items, ...page.items] : page.items, next: page.next_before, loading: false, error: '' }))
+    } catch (error) {
+      if (request === historyRequest.current) setHistoryPage(current => ({ ...current, loading: false, error: errorText(error) }))
+    }
+  }
+  const toggleHistory = (fileId: string) => {
+    if (historyFileId === fileId) { historyRequest.current++; setHistoryFileId(''); return }
+    setHistoryFileId(fileId)
+    if (service.isDesktop) void fetchHistory(fileId, null)
+  }
   const { usedFiles, assignments } = useMemo(() => {
     const assignments = new Map(snapshot.assignments.map(assignment => [assignment.id, assignment]))
     const courseOrder = new Map(snapshot.courses.map((course, index) => [course.id, index]))
@@ -88,6 +112,7 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
   const sizeLabel = (size: number | null) => size === null ? '' : size < 1024 ? `${size} B` : size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
   const missingCount = usedFiles.filter(({ file }) => isDriveReference(file) ? file.drive_unavailable : file.missing).length
   const clearFilters = () => { setQuery(''); setMissingOnly(false); setTypeFilter(''); setCourseFilter('') }
+  const repairable = service.isDesktop ? visible.filter(({ file }) => file.missing && !isDriveReference(file) && !isCloudReference(file.path)).map(({ file }) => file.id) : []
   return <section className="file-workspace">
     <header className="page-header"><div><h1>文件</h1><p>{usedFiles.length} 个关联文件{missingCount ? <> · <span className="danger-text">{missingCount} 个链接待修复</span></> : null}</p></div></header>
     <div className="file-page-toolbar" data-native-fixed>
@@ -95,6 +120,7 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
       <select data-native-control="file-type" aria-label="按文件类型筛选" value={typeFilter} onChange={event => setTypeFilter(event.target.value)}><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="image">图片</option><option value="other">其他</option></select>
       <select data-native-control="file-course" aria-label="按课程筛选" value={courseFilter} onChange={event => setCourseFilter(event.target.value)}><option value="">全部课程</option>{snapshot.courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
       <label className="checkbox-label"><input type="checkbox" checked={missingOnly} onChange={event => setMissingOnly(event.target.checked)} />仅显示失效链接</label>
+      {repairable.length ? <button className="button button-quiet" type="button" onClick={() => setRepairIds(repairable)}><Link2 size={16} aria-hidden="true" />批量修复（{repairable.length}）</button> : null}
     </div>
     <div className="file-workspace-body">
       {hasFilters ? <div className="workspace-results"><span role="status">{visible.length} 个匹配文件</span><button type="button" onClick={clearFilters}><X size={14} aria-hidden="true" />清除筛选</button></div> : null}
@@ -108,7 +134,13 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
           const canRelink = service.isDesktop && unavailable && !drive
           const canTransfer = drive || service.isCloud || service.isDesktop && (connected || file.cloud_available)
           const expanded = historyFileId === file.id
-          const events = relations.events
+          let events = relations.events
+          if (expanded && service.isDesktop) {
+            const latestLoaded = historyPage.items[0]
+            const loadedIndex = relations.events.findIndex(event => event.id === latestLoaded?.id)
+            const newer = loadedIndex >= 0 ? relations.events.slice(0, loadedIndex) : relations.events.filter(event => !latestLoaded || event.occurred_at > latestLoaded.occurred_at)
+            events = [...newer.slice(0, 50), ...historyPage.items]
+          }
           const location = drive
             ? file.drive_unavailable ? 'Google Drive · 暂不可访问' : 'Google Drive'
             : cloud ? file.cloud_available ? '云端内容可用' : '仅有文件信息'
@@ -125,7 +157,7 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
               </div>
               <div className="file-page-actions">
                 {canRelink ? <button type="button" className="button button-quiet" onClick={() => onRelink(file)}><Link2 size={16} aria-hidden="true" />{cloud ? '关联本机文件' : '重新定位'}</button> : null}
-                {events.length ? <button type="button" className="button button-quiet file-history-toggle" onClick={() => setHistoryFileId(expanded ? '' : file.id)} aria-expanded={expanded} aria-label={`${name}的历史记录（${events.length} 条）`}>
+                {service.isDesktop || events.length ? <button type="button" className="button button-quiet file-history-toggle" onClick={() => toggleHistory(file.id)} aria-expanded={expanded} aria-label={`${name}的历史记录`}>
                   <History size={16} aria-hidden="true" />历史{expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
                 </button> : null}
                 {canTransfer ? <details className="file-transfer-options">
@@ -142,7 +174,12 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
                 {event.details ? <p>{event.details}</p> : null}
                 <small title={fileName(event.path)}>{fileName(event.path)}{event.file_size !== null ? ` · ${sizeLabel(event.file_size)}` : ''}</small>
               </div>
-            </div>)}</div> : null}
+            </div>)}
+              {service.isDesktop && historyPage.loading ? <p role="status">正在读取历史…</p> : null}
+              {service.isDesktop && historyPage.error ? <p className="inline-error" role="alert">{historyPage.error}</p> : null}
+              {service.isDesktop && !historyPage.loading && !historyPage.error && !events.length ? <p className="helper-text">暂无历史记录</p> : null}
+              {service.isDesktop && !historyPage.loading && (historyPage.next || historyPage.error) ? <button className="button button-quiet" onClick={() => void fetchHistory(file.id, historyPage.next)}>{historyPage.error ? '重试' : '更早的记录'}</button> : null}
+            </div> : null}
           </article>
         })}
         {!visible.length ? <div className="empty-list">
@@ -152,6 +189,7 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
       </div>
       {service.isDesktop ? <details className="history-section"><summary>可撤回的改名 <span>{snapshot.renames.length ? `${snapshot.renames.length} 条记录` : '暂无记录'}</span><ChevronDown size={15} /></summary><p>只有最近一次仍有效的改名可以撤回；文件被外部修改后会阻止撤回。</p>{snapshot.renames.map(event => <div className="history-row" key={event.id}><RotateCcw size={17} /><div><strong>{fileName(event.new_path)}</strong><small>原名：{fileName(event.old_path)} · {fullDate(event.changed_at)}</small></div>{event.undone_at ? <span className="muted">已撤回</span> : <button className="button button-quiet" onClick={() => onUndo(event.id)}>撤回</button>}</div>)}{!snapshot.renames.length ? <div className="history-empty">尚无改名记录</div> : null}</details> : null}
     </div>
+    {repairIds ? <Suspense fallback={<p role="status">正在打开批量修复…</p>}><BatchRelinkDialog fileIds={repairIds} onClose={() => setRepairIds(null)} onApplied={onBatchApplied} /></Suspense> : null}
   </section>
 }
 
@@ -163,12 +201,14 @@ function MobileSettingsSection({ title, description, children }: { title: string
   return <details className="mobile-setting-section"><summary><span>{title}<small>{description}</small></span><ChevronRight size={18} /></summary><div>{children}</div></details>
 }
 
-export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCourse, onAddSemester, onDeleteSemester, onBackup, onRestore }: { snapshot: Snapshot; onSaveSettings: (value: Settings) => void; onThemeChange: (theme: Settings['theme']) => void; onEditCourse: (course: Course) => void; onAddSemester: () => void; onDeleteSemester: (semesterId: string) => void; onBackup: () => void; onRestore: () => void }) {
+export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCourse, onAddSemester, onDeleteSemester, onBackup, onRestore, onSemesterCopied }: { snapshot: Snapshot; onSemesterCopied: (result: SemesterReuseResult) => Promise<void>; onSaveSettings: (value: Settings) => void; onThemeChange: (theme: Settings['theme']) => void; onEditCourse: (course: Course) => void; onAddSemester: () => void; onDeleteSemester: (semesterId: string) => void; onBackup: () => void; onRestore: () => void }) {
   const [settings, setSettings] = useState(snapshot.settings)
   const [modules, setModules] = useState<ModuleDescriptor[]>([])
   const [modulePath, setModulePath] = useState('')
   const [moduleBusy, setModuleBusy] = useState('')
   const [printingModuleId, setPrintingModuleId] = useState('')
+  const [templateCourse, setTemplateCourse] = useState<Course | null>(null)
+  const [reuseSource, setReuseSource] = useState('')
   const [connection, setConnection] = useState('sync')
   const settingsScroll = useRef<HTMLDivElement>(null)
   const [category, setCategory] = useState<'learning' | 'appearance' | 'connections' | 'extensions'>('learning')
@@ -209,15 +249,15 @@ export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCo
             data-native-tint={connection === item.id ? 'accent' : undefined} onClick={() => chooseConnection(item.id)}>{item.label}</button>)}
         </div> : null}
         <div className="settings-scroll" ref={settingsScroll} data-native-scroll-under>
-        <div className="settings-column" hidden={category !== 'learning'}><section className="settings-card"><div className="settings-card-title"><div><h2>学期与课程目录</h2><p>文件仍在原位置；目录用于按课程浏览和搜索。</p></div><button className="button button-quiet" onClick={onAddSemester}><Plus size={16} />添加学期</button></div>{snapshot.semesters.map(semester => <div className="semester-settings" key={semester.id}><div className="semester-settings-heading"><div><strong>{semester.name}</strong><small>{semester.source_root || '未关联学期根目录'}</small></div><button className="button button-quiet mobile-add-course" onClick={() => onEditCourse({ id: '', semester_id: semester.id, name: '', code: '', folder_path: '' })}><Plus size={15} />课程</button><button className="icon-button danger-hover" onClick={() => onDeleteSemester(semester.id)} disabled={snapshot.semesters.length <= 1} title={snapshot.semesters.length <= 1 ? '至少保留一个学期' : `删除 ${semester.name}`}><Trash2 size={16} /></button></div>{snapshot.courses.filter(c => c.semester_id === semester.id).map(course => <button key={course.id} className="course-settings-row" aria-label={`编辑课程：${course.name}`} onClick={() => onEditCourse(course)}><Folder size={17} aria-hidden="true" /><span>{course.name}<small title={course.folder_path || undefined}>{course.folder_path || '未关联文件夹'}</small></span><Pencil size={15} aria-hidden="true" /></button>)}</div>)}</section></div>
+        <div className="settings-column" hidden={category !== 'learning'}><section className="settings-card"><div className="settings-card-title"><div><h2>学期与课程目录</h2><p>文件仍在原位置；目录用于按课程浏览和搜索。</p></div><button className="button button-quiet" onClick={onAddSemester}><Plus size={16} />添加学期</button></div>{snapshot.semesters.map(semester => <div className="semester-settings" key={semester.id}><div className="semester-settings-heading"><div><strong>{semester.name}</strong><small>{semester.source_root || '未关联学期根目录'}</small></div>{service.isDesktop && snapshot.courses.some(course => course.semester_id === semester.id) ? <button className="button button-quiet" type="button" aria-label={`复用学期：${semester.name}`} onClick={() => setReuseSource(semester.id)}>复用学期</button> : null}<button className="button button-quiet mobile-add-course" onClick={() => onEditCourse({ id: '', semester_id: semester.id, name: '', code: '', folder_path: '' })}><Plus size={15} />课程</button><button className="icon-button danger-hover" onClick={() => onDeleteSemester(semester.id)} disabled={snapshot.semesters.length <= 1} title={snapshot.semesters.length <= 1 ? '至少保留一个学期' : `删除 ${semester.name}`}><Trash2 size={16} /></button></div>{snapshot.courses.filter(c => c.semester_id === semester.id).map(course => <div key={course.id} className="course-settings-with-template"><button className="course-settings-row" aria-label={`编辑课程：${course.name}`} onClick={() => onEditCourse(course)}><Folder size={17} aria-hidden="true" /><span>{course.name}<small title={course.folder_path || undefined}>{course.folder_path || '未关联文件夹'}</small></span><Pencil size={15} aria-hidden="true" /></button>{service.isDesktop ? <button className="button button-quiet" type="button" aria-label={`课程模板：${course.name}`} onClick={() => setTemplateCourse(course)}>课程模板</button> : null}</div>)}</div>)}</section></div>
         <div className="settings-column" hidden={category !== 'appearance'}><section className="settings-card"><div className="settings-card-title"><div><h2>外观</h2><p>选择应用的显示主题，修改后立即生效。</p></div></div><div className="form-grid"><label className="form-field">界面主题<select value={snapshot.settings.theme} onChange={e => onThemeChange(e.target.value as Settings['theme'])}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>{service.isDesktop ? <label className="form-field span-2">命名模板<input value={settings.naming_template} onChange={e => update({ naming_template:e.target.value })} /></label> : null}</div>{service.isDesktop ? <p className="helper-text">可用字段：{'{course_code}'}、{'{material}'}、{'{scope}'}（s 节或 ch 章）；兼容 {'{sections}'}；也兼容 {'{semester}'}、{'{course}'}、{'{assignment}'}、{'{role}'}、{'{version}'}。原文件扩展名会保留。</p> : null}{service.isDesktop ? <button className="button button-primary" onClick={() => onSaveSettings({ ...settings, theme: snapshot.settings.theme })}>保存命名模板</button> : null}</section></div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'sync'}><SyncSettings /></div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'drive'}><DriveSettings /></div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'backup'}>
           {service.isDesktop ? <section className="settings-card"><div className="settings-card-title"><div><h2>数据库备份</h2><p>备份作业、关联路径、文件历史、模块开关、常用文件、自定义字段和设置；不包含实际文件、提示词文件或 API 密钥。</p></div></div><div className="backup-buttons"><button className="button button-quiet" onClick={onBackup}><Upload size={16} />导出备份</button><button className="button button-quiet" onClick={onRestore}><RotateCcw size={16} />从备份恢复</button><button className="button button-quiet" onClick={() => { void service.compactDatabase().then(() => window.alert("数据库已压缩")).catch(e => window.alert(`压缩失败：${errorText(e)}`)) }}>压缩数据库</button></div></section> : null}
         </div>
-        <div className="settings-column" hidden={category !== 'extensions'}><CalendarSettingsCard />{appModules.map(module => { const descriptor = modules.find(item => item.id === module.id); const enabled = descriptor?.enabled ?? false; return <MobileSettingsSection key={module.id} title={module.descriptor.name} description={enabled ? "已开启 · 点击管理" : "未开启 · 点击设置"}><module.SettingsCard enabled={enabled} snapshot={snapshot} onToggle={next => { if (descriptor && moduleBusy !== module.id) void setEnabled(module.id,next) }} /></MobileSettingsSection> })}{service.isDesktop ? <section className="settings-card"><div className="settings-card-title"><div><h2>其他功能模块</h2><p>没有专属设置界面的模块在这里管理；关闭后主程序会拒绝调用。</p></div></div>{modules.filter(module => !appModules.some(item => item.id === module.id)).map(module => <div className="module-row" key={module.id}><div><strong>{module.name} · {module.builtin ? "内置" : "外部"}</strong><small>v{module.version} · {module.capabilities.join("、")}</small>{!module.builtin && module.capabilities.includes('file.print.configure') ? <button className="button button-quiet" disabled={!module.enabled || moduleBusy === module.id} onClick={() => setPrintingModuleId(module.id)}>打印设置</button> : null}</div><button className={`module-toggle ${module.enabled ? 'enabled' : ''}`} role="switch" aria-checked={module.enabled} disabled={moduleBusy === module.id} onClick={() => { void setEnabled(module.id,!module.enabled) }}><span />{module.enabled ? '已开启':'已关闭'}</button></div>)}{!modules.filter(module => !appModules.some(item => item.id === module.id)).length ? <div className="settings-empty">当前没有其他模块。</div> : null}<p className="helper-text">模块目录：{modulePath || "加载中…"}</p><div className="backup-buttons"><button className="button button-quiet" onClick={() => { void service.openModulesDirectory().catch(e => window.alert(errorText(e))) }}><FolderOpen size={16} />打开模块目录</button><button className="button button-quiet" onClick={() => { void service.listModules(appModules.map(module => module.descriptor)).then(items => { setModules(items); window.dispatchEvent(new CustomEvent('homeworkbook:module-state-changed')) }).catch(e => window.alert(errorText(e))) }}>刷新模块</button></div></section> : null}</div>
+        <div className="settings-column" hidden={category !== 'extensions'}><CalendarSettingsCard />{service.isDesktop && category === 'extensions' ? <Suspense fallback={<p role="status">正在打开本机提醒设置…</p>}><ReminderSettingsCard /></Suspense> : null}{appModules.map(module => { const descriptor = modules.find(item => item.id === module.id); const enabled = descriptor?.enabled ?? false; return <MobileSettingsSection key={module.id} title={module.descriptor.name} description={enabled ? "已开启 · 点击管理" : "未开启 · 点击设置"}><module.SettingsCard enabled={enabled} snapshot={snapshot} onToggle={next => { if (descriptor && moduleBusy !== module.id) void setEnabled(module.id,next) }} /></MobileSettingsSection> })}{service.isDesktop ? <section className="settings-card"><div className="settings-card-title"><div><h2>其他功能模块</h2><p>没有专属设置界面的模块在这里管理；关闭后主程序会拒绝调用。</p></div></div>{modules.filter(module => !appModules.some(item => item.id === module.id)).map(module => <div className="module-row" key={module.id}><div><strong>{module.name} · {module.builtin ? "内置" : "外部"}</strong><small>v{module.version} · {module.capabilities.join("、")}</small>{!module.builtin && module.capabilities.includes('file.print.configure') ? <button className="button button-quiet" disabled={!module.enabled || moduleBusy === module.id} onClick={() => setPrintingModuleId(module.id)}>打印设置</button> : null}</div><button className={`module-toggle ${module.enabled ? 'enabled' : ''}`} role="switch" aria-checked={module.enabled} disabled={moduleBusy === module.id} onClick={() => { void setEnabled(module.id,!module.enabled) }}><span />{module.enabled ? '已开启':'已关闭'}</button></div>)}{!modules.filter(module => !appModules.some(item => item.id === module.id)).length ? <div className="settings-empty">当前没有其他模块。</div> : null}<p className="helper-text">模块目录：{modulePath || "加载中…"}</p><div className="backup-buttons"><button className="button button-quiet" onClick={() => { void service.openModulesDirectory().catch(e => window.alert(errorText(e))) }}><FolderOpen size={16} />打开模块目录</button><button className="button button-quiet" onClick={() => { void service.listModules(appModules.map(module => module.descriptor)).then(items => { setModules(items); window.dispatchEvent(new CustomEvent('homeworkbook:module-state-changed')) }).catch(e => window.alert(errorText(e))) }}>刷新模块</button></div></section> : null}</div>
         </div>
       </div>
-    </div>{printingModule ? <PrintSettingsDialog key={printingModule.id} module={printingModule} onClose={() => setPrintingModuleId('')} /> : null}</>
+    </div><Suspense fallback={<p role="status">正在打开学期与课程设置…</p>}>{templateCourse ? <CourseTemplateDialog course={templateCourse} onClose={() => setTemplateCourse(null)} /> : null}{reuseSource ? <SemesterReuseDialog snapshot={snapshot} initialSourceId={reuseSource} onClose={() => setReuseSource('')} onCopied={onSemesterCopied} /> : null}</Suspense>{printingModule ? <PrintSettingsDialog key={printingModule.id} module={printingModule} onClose={() => setPrintingModuleId('')} /> : null}</>
 }

@@ -197,7 +197,7 @@ PowerShell 模块使用 `runtime: "powershell"` 和 `entrypoint` 清单字段，
 - AI 输出解析、课程匹配和无效 DDL；
 - 提示词迁移与占位符；
 - 各服务商文件能力；
-- Gemini 请求结构；
+- 兼容 Chat Completions、Gemini GenerateContent 和 Claude Messages 的请求结构；
 - 模拟 HTTP 响应和超时。
 
 运行单个测试：
@@ -242,7 +242,7 @@ pnpm build
 
 ### 8.3 API Key
 
-服务名为 `app.homeworkbook.local`，账户键使用服务商 UUID。应用只返回 `has_key`，不会把已保存密钥重新展示到前端。删除服务商会尝试删除对应凭据。
+AI 服务名为 `app.homeworkbook.local.ai-provider-v1`，账户键使用服务商 UUID，凭据附带类型和规范化地址。应用只返回 `has_key`，不会把已保存密钥重新展示到前端。删除服务商会尝试删除对应凭据。
 
 ## 内置模块与仓库边界
 
@@ -296,3 +296,5 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 ## 多平台原生 CI
 
 `ci.yml` 与 `release.yml` 复用 `build-desktop.yml`，每个平台均原生执行 Rust 测试、系统凭据往返测试和桌面打包，并验证二进制架构。Windows/macOS/Linux 的安装包目标分别由平台 Tauri 配置控制。常规 Rust 单测默认忽略需要解锁凭据存储的 `native_credential_roundtrip`；该测试由 CI 另外执行。详见 [平台支持](PLATFORMS.md) 和 [发布指南](RELEASING.md)。
+
+macOS 本地构建后可运行 `python3 scripts/check-macos-startup.py <DMG>`，用隔离数据目录验证包内应用首次启动、格式 8/9 数据库和较新格式保留。桌面构建流程会运行此检查。

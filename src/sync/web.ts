@@ -1,5 +1,5 @@
-import type { CloudSnapshot, EntityData, EntityType, SyncMutation, SyncResponse } from './protocol'
-import { syncLimits } from './protocol'
+import type { CloudSnapshot, EntityData, EntityType, SyncMutation, SyncOperation, SyncResponse } from './protocol'
+import { oversizedSyncTextField, syncLimits } from './protocol'
 import type { DriveFileInfo } from '../drive/types'
 import { driveFileUrl, validDriveId, validDriveKey } from '../drive/links'
 import type { Assignment, CommonFile, Course, FileHistoryEvent, FileLink, LinkBatchInput, LinkInput, ModuleDescriptor, Semester, Settings, Snapshot } from '../types'
@@ -13,10 +13,14 @@ const selectedIds = new Map<string, string>()
 const baseline = Symbol('cloud-form-baseline')
 function editable<T extends object>(row: T): T { return Object.assign(row, { [baseline]: { ...row } }) }
 export class SessionRequired extends Error {}
+class RequestFailed extends Error {
+  readonly status: number
+  constructor(message: string, status: number) { super(message); this.status = status }
+}
 async function request<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, { method, credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) })
   if (response.status === 401) { window.dispatchEvent(new Event('homeworkbook:session-required')); throw new SessionRequired('请先授权此设备') }
-  if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(typeof result.error === 'string' ? result.error : `请求失败 (${response.status})`) }
+  if (!response.ok) { const result = await response.json().catch(() => ({})); throw new RequestFailed(typeof result.error === 'string' ? result.error : `请求失败 (${response.status})`, response.status) }
   return response.status === 204 ? undefined as T : response.json()
 }
 function entities(type: EntityType) { return state.entities.filter(row => row.entity_type === type && row.data !== null).map(row => ({ ...row.data, id: row.entity_id })) as (EntityData & { id: string })[] }
@@ -33,12 +37,23 @@ function refresh(fresh = false): Promise<CloudSnapshot> {
   void work.then(release, release)
   return work
 }
-async function mutate(changes: SyncMutation[]) {
+const syncFieldLabels: Record<string, string> = {
+  title: '作业标题', description: '说明', source_name: '来源平台', source_text: '来源原文',
+  submission_label: '提交位置', submission_url: '提交链接', submission_notes: '提交备注',
+}
+
+function checkSyncFields(data: EntityData | null) {
+  const field = oversizedSyncTextField(data)
+  if (field) throw new Error(`${syncFieldLabels[field] ?? field}超过同步上限，请缩短后重试（${syncLimits.maxFieldCodeUnits} 个 UTF-16 代码单元）`)
+}
+
+const syncBody = (operation: SyncOperation, cursor = state.cursor) => ({ cursor, operations: [operation], limit: 1 })
+const sendOperation = (operation: SyncOperation, signal?: AbortSignal) => request<SyncResponse>('/sync', syncBody(operation), 'POST', signal)
+async function mutate(changes: SyncMutation[], operationId: string = crypto.randomUUID()) {
   if (!changes.length) return
-  // Keep the operation ID stable across transport failures, so an explicit retry cannot replay a mutation.
-  const operation = { operation_id: crypto.randomUUID(), changes }
-  const send = () => request<SyncResponse>('/sync', { cursor: state.cursor, operations: [operation] })
-  try { await send() } catch (error) { if (error instanceof TypeError) await send(); else throw error }
+  for (const change of changes) checkSyncFields(change.data)
+  const operation = { operation_id: operationId, changes }
+  try { await sendOperation(operation) } catch (error) { if (error instanceof TypeError) await sendOperation(operation); else throw error }
   await refresh(true)
 }
 function patch(type: EntityType, id: string, data: EntityData, original?: EntityData): SyncMutation {
@@ -47,9 +62,9 @@ function patch(type: EntityType, id: string, data: EntityData, original?: Entity
 }
 async function save(type: EntityType, input: { id?: string }, data: EntityData) { const id = input.id || crypto.randomUUID(); const original = (input as { [baseline]?: EntityData })[baseline]; await mutate([patch(type, id, data, original)]); return id }
 const remove = (type: EntityType, id: string) => mutate([{ entity_type: type, entity_id: id, data: null }])
-function history(fileId: string, event: FileHistoryEvent['event_type'], link?: Partial<FileLink>): SyncMutation {
+function history(fileId: string, event: FileHistoryEvent['event_type'], link?: Partial<FileLink>, assignmentTitle?: string): SyncMutation {
   const file = entities('file').find(row => row.id === fileId)
-  return { entity_type: 'history', entity_id: crypto.randomUUID(), data: { file_id: fileId, link_id: link?.id || '', assignment_id: link?.assignment_id || '', assignment_title: entities('assignment').find(row => row.id === link?.assignment_id)?.title || '', event_type: event, file_name: String(file?.name || ''), occurred_at: new Date().toISOString() } }
+  return { entity_type: 'history', entity_id: crypto.randomUUID(), data: { file_id: fileId, link_id: link?.id || '', assignment_id: link?.assignment_id || '', assignment_title: assignmentTitle ?? entities('assignment').find(row => row.id === link?.assignment_id)?.title ?? '', event_type: event, file_name: String(file?.name || ''), occurred_at: new Date().toISOString() } }
 }
 function snapshot(): Snapshot {
   const rows = <T,>(type: EntityType) => entities(type) as unknown as T[]
@@ -57,19 +72,138 @@ function snapshot(): Snapshot {
   for (const row of entities('setting')) if (row.id === 'theme' || row.id === 'naming_template') Object.assign(settings, { [row.id]: row.value })
   return { semesters: rows<Semester>('semester').map(row => editable({ ...row, source_root: '' })), courses: rows<Course>('course').map(row => editable({ ...row, folder_path: '' })), assignments: rows<Assignment>('assignment').map(row => editable({ ...row, custom_fields: row.custom_fields || {} })), files: entities('file').map(row => ({ id: row.id, name: String(row.name || '未命名文件'), path: row.drive_id ? `gdrive:${String(row.drive_id)}` : `cloud:${row.id}/${String(row.name || '未命名文件')}`, missing: false, cloud_available: !!row.cloud_version, mime: String(row.mime || 'application/octet-stream'), ...(row.drive_id ? { drive_id: String(row.drive_id), drive_resource_key: typeof row.drive_resource_key === 'string' ? row.drive_resource_key : undefined, drive_unavailable: !!row.drive_unavailable } : {}) })), links: rows<FileLink>('link').map(editable), common_files: rows('common_file'), module_file_links: rows('module_file_link'), renames: [], file_history: entities('history').map(row => ({ ...row, path: String(row.file_name || ''), details: '', file_size: null, modified_at_ms: null })) as unknown as FileHistoryEvent[], settings: editable(settings), recent_values: {} }
 }
-async function resolveFile(path: string) {
+function existingFile(path: string) {
   const selectedId = selectedIds.get(path)
-  if (selectedId && entities('file').some(row => row.id === selectedId)) return selectedId
-  const existing = entities('file').find(row => row.id === path || path.startsWith(`cloud:${row.id}/`) || (row.drive_id && path === `gdrive:${row.drive_id}`))
+  return entities('file').find(row => row.id === selectedId || row.id === path || path.startsWith(`cloud:${row.id}/`) || (row.drive_id && path === `gdrive:${row.drive_id}`))
+}
+
+async function resolveFile(path: string) {
+  const existing = existingFile(path)
   if (existing) return existing.id
   const file = picked.get(path)
   if (!file) throw new Error(path.startsWith('gdrive:') ? '请先通过 Google Drive 选择或解析此文件' : '请重新选择文件；本地路径不能作为云端附件')
-  const id = await save('file', {}, { name: file.name, mime: file.type || 'application/octet-stream', size: file.size })
-  // Selecting a file only creates metadata. Content transfer has a separate, explicit action.
-  picked.set(id, file)
+  const id = selectedIds.get(path) ?? crypto.randomUUID()
   selectedIds.set(path, id)
+  picked.set(id, file)
+  // Retrying a lost metadata response keeps the same entity and operation ID.
+  await mutate([patch('file', id, { name: file.name, mime: file.type || 'application/octet-stream', size: file.size })], id)
   return id
 }
+
+type AssignmentBatch = {
+  operations: SyncOperation[]
+  ids: string[]
+  acknowledged: number
+  uncertain: boolean
+  running?: Promise<string[]>
+}
+const pendingAssignmentBatches = new Map<string, AssignmentBatch>()
+const assignmentBatchStarts = new Map<string, Promise<AssignmentBatch>>()
+const wireBytes = (value: string) => new TextEncoder().encode(value).length
+
+function groupAssignmentChanges(rows: SyncMutation[][]): SyncOperation[] {
+  const operations: SyncOperation[] = []
+  let operation: SyncOperation = { operation_id: crypto.randomUUID(), changes: [] }
+  // Reserve space for the largest possible cursor to keep retried groups within the same budget.
+  const overhead = wireBytes(JSON.stringify(syncBody(operation, Number.MAX_SAFE_INTEGER)))
+  let bytes = overhead
+  for (const changes of rows) {
+    const rowBytes = wireBytes(JSON.stringify(changes)) - 2
+    if (overhead + rowBytes > syncLimits.maxBodyBytes || changes.length > syncLimits.maxChanges) throw new Error('单条作业及其附件超出同步批次上限，请缩短作业内容或减少附件')
+    const separator = operation.changes.length ? 1 : 0
+    if (operation.changes.length + changes.length > syncLimits.maxChanges || bytes + rowBytes + separator > syncLimits.maxBodyBytes) {
+      operations.push(operation)
+      operation = { operation_id: crypto.randomUUID(), changes: [] }
+      bytes = overhead
+    }
+    if (operation.changes.length) bytes++
+    operation.changes.push(...changes)
+    bytes += rowBytes
+  }
+  if (operation.changes.length) operations.push(operation)
+  return operations
+}
+
+async function createAssignmentBatch(inputs: Assignment[], paths: string[], role: LinkInput['role']): Promise<AssignmentBatch> {
+  if (!inputs.length) throw new Error('没有可创建的作业')
+  if (1 + paths.length * 2 > syncLimits.maxChanges) throw new Error('单条作业的附件过多，请减少附件')
+  for (const assignment of inputs) {
+    if (!assignment.title.trim() || !assignment.course_id) throw new Error('请为每条作业确认课程和标题')
+    checkSyncFields({ ...assignment })
+  }
+  if (!['prompt', 'reference', 'solution'].includes(role)) throw new Error('无效的文件角色')
+  const files: string[] = []
+  for (const path of paths) files.push(await resolveFile(path))
+  const ids = inputs.map(() => crypto.randomUUID())
+  const rows = inputs.map((assignment, i) => {
+    const id = ids[i]
+    return [
+      patch('assignment', id, { ...assignment }),
+      ...files.flatMap(fileId => {
+        const link = { id: crypto.randomUUID(), assignment_id: id, file_id: fileId, role, page: '', chapter: '', problem: '', note: '' }
+        return [patch('link', link.id, link), history(fileId, 'linked', link, assignment.title)]
+      }),
+    ]
+  })
+  return { operations: groupAssignmentChanges(rows), ids, acknowledged: 0, uncertain: false }
+}
+
+async function submitAssignmentBatch(batch: AssignmentBatch) {
+  for (const operation of batch.operations.slice(batch.acknowledged)) {
+    const send = () => sendOperation(operation, AbortSignal.timeout(60_000))
+    try {
+      let result
+      try { result = await send() } catch (error) {
+        if (!(error instanceof TypeError)) throw error
+        batch.uncertain = true
+        result = await send()
+      }
+      if (!result.acknowledged.includes(operation.operation_id)) throw new Error('同步服务尚未确认写入')
+    } catch (error) {
+      if (!(error instanceof SessionRequired || error instanceof RequestFailed && error.status < 500 && error.status !== 408)) batch.uncertain = true
+      throw error
+    }
+    batch.acknowledged++
+    batch.uncertain = false
+  }
+  await refresh(true)
+  return batch.ids
+}
+
+async function saveAssignmentsBatch(assignments: Assignment[], paths: string[], role: LinkInput['role']): Promise<string[]> {
+  // Use the reviewed payload to locate unfinished work even when the drawer is reopened.
+  // Store only its digest as the lookup key, never source text or local paths in browser storage.
+  const encoded = new TextEncoder().encode(JSON.stringify([assignments, paths, role]))
+  const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoded)), byte => byte.toString(16).padStart(2, '0')).join('')
+  let batch = pendingAssignmentBatches.get(key)
+  if (!batch) {
+    let start = assignmentBatchStarts.get(key)
+    if (!start) {
+      start = createAssignmentBatch(assignments, paths, role)
+      assignmentBatchStarts.set(key, start)
+    }
+    try {
+      batch = await start
+      pendingAssignmentBatches.set(key, batch)
+    } finally { assignmentBatchStarts.delete(key) }
+  }
+  if (batch.running) return batch.running
+  const current = batch
+  current.running = submitAssignmentBatch(current).then(ids => {
+    pendingAssignmentBatches.delete(key)
+    return ids
+  }).catch(error => {
+    if (!current.acknowledged && !current.uncertain) {
+      pendingAssignmentBatches.delete(key)
+      throw error
+    }
+    const progress = `已确认 ${current.acknowledged}/${current.operations.length} 组`
+    const reason = error instanceof Error ? error.message : '同步失败'
+    throw Object.assign(new Error(`${progress}，请保持审核内容不变后重试。${reason}`), { retrySameBatch: true })
+  }).finally(() => { current.running = undefined })
+  return current.running
+}
+
 async function upload(id: string, file: File, signal?: AbortSignal) {
   signal?.throwIfAborted()
   if (entities('file').find(row => row.id === id)?.drive_id) throw new Error('Drive 关联仅保存链接，不能上传文件内容')
@@ -94,6 +228,10 @@ export const webSync = {
   pendingBaselines() { return state.pending_baselines || [] },
   async initialize() { if (import.meta.env.DEV) return false; cloud = true; await request('/health'); await refresh(true); return true },
   async uploadFile(id: string) { if (entities('file').find(row => row.id === id)?.drive_id) throw new Error('Drive 关联仅保存链接，不能上传文件内容'); let file = picked.get(id); if (!file) { const ids = await pickFiles(); file = ids[0] ? picked.get(ids[0]) : undefined } if (!file) throw new Error('未选择文件，未上传任何内容'); await upload(id, file) },
+  aiFileSize(path: string) {
+    const size = picked.get(path)?.size ?? existingFile(path)?.size
+    return typeof size === 'number' ? size : undefined
+  },
   stageFile(file: File) { const id = `selected:${crypto.randomUUID()}/${file.name}`; picked.set(id, file); return id },
   async prepareAiFiles(paths: string[], signal?: AbortSignal) { signal?.throwIfAborted(); const ids: string[] = []; for (const path of paths) { signal?.throwIfAborted(); const id = await resolveFile(path); signal?.throwIfAborted(); if (entities('file').find(row => row.id === id)?.drive_id) throw new Error('Drive 链接暂不支持 AI 读取，请选择本地附件'); if (!entities('file').find(row => row.id === id)?.cloud_version) { const file = picked.get(id); if (!file) throw new Error('请先为附件上传内容'); await upload(id, file, signal) } signal?.throwIfAborted(); ids.push(id) } return ids },
 }
@@ -119,7 +257,7 @@ export const cloudService = {
   saveCourse: (input: Course) => save('course', input, { semester_id: input.semester_id, name: input.name, code: input.code }),
   saveAssignment: (input: Assignment) => save('assignment', input, { ...input }),
   deleteAssignment: (id: string) => remove('assignment', id),
-  async saveAssignmentsBatch(assignments: Assignment[], paths: string[], role: LinkInput['role']) { const ids = []; for (const assignment of assignments) { const id = await cloudService.saveAssignment(assignment); for (const path of paths) await cloudService.linkFile({ id: '', assignment_id: id, path, role, page: '', chapter: '', problem: '', note: '' }); ids.push(id) } return ids },
+  saveAssignmentsBatch,
   saveSettings: (settings: Settings) => { const original = (settings as unknown as { [baseline]?: EntityData })[baseline]; return mutate(Object.entries(settings).filter(([key, value]) => !original || original[key] !== value).map(([key, value]) => patch('setting', key, { value }))) },
   async linkFile(input: LinkInput) { const file_id = await resolveFile(input.path); const id = input.id || crypto.randomUUID(); const data = { assignment_id: input.assignment_id, file_id, role: input.role, page: input.page, chapter: input.chapter, problem: input.problem, note: input.note }; await mutate([patch('link', id, data), history(file_id, input.id ? 'link_updated' : 'linked', { ...data, id })]); return id },
   async linkFilesBatch(input: LinkBatchInput) { for (const path of input.paths) await cloudService.linkFile({ ...input, path, id: '' }); return input.paths.length },

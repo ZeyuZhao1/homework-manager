@@ -9,8 +9,10 @@ import { roleLabels, statusLabels } from './types'
 import type { Assignment, Course, DirectoryEntry, FileAsset, FileLink, FileRole, NamingInput, RenamePreview, Snapshot, Status } from './types'
 import { errorText, fileName, InlineError, Modal, useDialogFocus } from './ui'
 import './assignmentEditor.css'
+import { getPlannedStart, plannedStartField, withPlannedStart } from './reminders'
+import { useCourseTemplate } from './courseReuseModel'
 
-function RecentInput({ label, value, onChange, suggestions, placeholder, multiline = false }: { label: string; value: string; onChange: (v: string) => void; suggestions: string[]; placeholder?: string; multiline?: boolean }) {
+function RecentInput({ label, value, onChange, suggestions, placeholder, multiline = false, initialFocus = false }: { label: string; value: string; onChange: (v: string) => void; suggestions: string[]; placeholder?: string; multiline?: boolean; initialFocus?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -25,7 +27,7 @@ function RecentInput({ label, value, onChange, suggestions, placeholder, multili
   return <div className="form-field recent-field" ref={root}>
     <label>{label}</label>
     <div className="recent-control">
-      {multiline ? <textarea rows={2} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} aria-label={label} /> : <input value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} aria-label={label} />}
+      {multiline ? <textarea rows={2} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} aria-label={label} /> : <input data-initial-focus={initialFocus || undefined} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} aria-label={label} />}
       {suggestions.length ? <button type="button" className="recent-toggle" onClick={() => setOpen(current => !current)} aria-label={`选择曾用${label}`} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}><ChevronDown size={15} />曾用</button> : null}
     </div>
     {open ? <div className="recent-options" role="listbox" id={listId} aria-label={`曾用${label}`}>
@@ -36,33 +38,63 @@ function RecentInput({ label, value, onChange, suggestions, placeholder, multili
 
 export function AssignmentEditor({ initial, courses, recentValues, onClose, onSave }: { initial: Assignment; courses: Course[]; recentValues: Snapshot['recent_values']; onClose: () => void; onSave: (item: Assignment) => Promise<void> }) {
   const [item, setItem] = useState(initial)
-  const [fieldRows, setFieldRows] = useState(() => Object.entries(initial.custom_fields || {}).map(([key,value]) => ({ key,value })))
+  const [plannedStart, setPlannedStart] = useState(() => getPlannedStart(initial))
+  const [fieldRows, setFieldRows] = useState(() => Object.entries(initial.custom_fields || {}).filter(([key]) => key !== plannedStartField).map(([key,value]) => ({ key,value })))
+  const [changedSubmission, setChangedSubmission] = useState<Partial<Record<'submission_label' | 'submission_url' | 'submission_notes', boolean>>>({})
+  const { template, loading: templateLoading, error: templateError } = useCourseTemplate(item.course_id, !initial.id)
+  const submission = {
+    submission_label: changedSubmission.submission_label || item.submission_label ? item.submission_label : template?.submission_label || '',
+    submission_url: changedSubmission.submission_url || item.submission_url ? item.submission_url : template?.submission_url || '',
+    submission_notes: changedSubmission.submission_notes || item.submission_notes ? item.submission_notes : [template?.submission_notes, template?.naming_notes].filter(Boolean).join('\n'),
+  }
+  const fieldLimit = plannedStart ? 39 : 40
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const update = (patch: Partial<Assignment>) => setItem(current => ({ ...current, ...patch }))
-  const save = async () => { setBusy(true); setError(''); try { const keys = fieldRows.map(row => row.key.trim()).filter(Boolean); if (new Set(keys).size !== keys.length) throw new Error('自定义字段的名称不能重复'); if (fieldRows.some(row => !row.key.trim() && row.value.trim())) throw new Error('请填写自定义字段名称'); await onSave({ ...item, due_at: item.due_at ? `${item.due_at.slice(0,16)}:00` : null, custom_fields: Object.fromEntries(fieldRows.filter(row => row.key.trim()).map(row => [row.key.trim(),row.value])) }) } catch (e) { setError(errorText(e)) } finally { setBusy(false) } }
-  return <Modal title={item.id ? '编辑作业' : '新建作业'} onClose={onClose} closeDisabled={busy} wide footer={<><button className="button button-quiet" disabled={busy} onClick={onClose}>取消</button><button className="button button-primary" disabled={!item.title.trim() || !item.course_id || busy} onClick={save}>{busy ? '保存中…' : '保存作业'}</button></>}>
+  const changeSubmission = (field: keyof typeof submission, value: string) => {
+    setChangedSubmission(previous => ({ ...previous, [field]: true }))
+    update({ [field]: value })
+  }
+  const save = async () => {
+    setBusy(true); setError('')
+    try {
+      const keys = fieldRows.map(row => row.key.trim()).filter(Boolean)
+      if (new Set(keys).size !== keys.length) throw new Error('自定义字段的名称不能重复')
+      if (keys.includes(plannedStartField)) throw new Error('请在计划开始时间控件中填写此值')
+      if (keys.length > fieldLimit) throw new Error(`当前最多可填写 ${fieldLimit} 个自定义字段`)
+      if (fieldRows.some(row => !row.key.trim() && row.value.trim())) throw new Error('请填写自定义字段名称')
+      const due = item.due_at ? `${item.due_at.slice(0, 16)}:00` : null
+      const start = plannedStart ? `${plannedStart.slice(0, 16)}:00` : null
+      if (start && !Number.isFinite(new Date(start).getTime())) throw new Error('计划开始时间无效')
+      const fields = Object.fromEntries(fieldRows.filter(row => row.key.trim()).map(row => [row.key.trim(), row.value]))
+      await onSave({ ...item, ...submission, due_at: due, custom_fields: withPlannedStart(fields, start) })
+    } catch (e) { setError(errorText(e)) }
+    finally { setBusy(false) }
+  }
+  return <Modal title={item.id ? '编辑作业' : '新建作业'} onClose={onClose} closeDisabled={busy} wide footer={<><button className="button button-quiet" disabled={busy} onClick={onClose}>取消</button><button className="button button-primary" disabled={!item.title.trim() || !item.course_id || busy || templateLoading} onClick={save}>{busy ? '保存中…' : '保存作业'}</button></>}>
     <fieldset className="assignment-editor dialog-fields" disabled={busy}>
       <div className="form-grid">
-        <div className="span-2"><RecentInput label="作业标题" value={item.title} onChange={title => update({ title })} suggestions={recentValues.title || []} placeholder="例如：Problem Set 3" /></div>
+        <div className="span-2"><RecentInput initialFocus label="作业标题" value={item.title} onChange={title => update({ title })} suggestions={recentValues.title || []} placeholder="例如：Problem Set 3" /></div>
         <label className="form-field">课程<select value={item.course_id} onChange={e => update({ course_id: e.target.value })}><option value="">选择课程</option>{courses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <DateTimeField label="截止时间" value={item.due_at} onChange={due_at => update({ due_at })} />
+        <DateTimeField label="计划开始时间" value={plannedStart} onChange={setPlannedStart} />
       </div>
-      <details className="editor-more" open={!!(initial.submission_label || initial.submission_url || initial.submission_notes)}>
+      {templateError ? <p className="helper-text" role="status">{templateError}</p> : null}
+      <details className="editor-more" open={!!(initial.submission_label || initial.submission_url || initial.submission_notes || Object.values(template || {}).some(Boolean))}>
         <summary>提交信息<ChevronDown size={16}/></summary>
         <div className="form-grid">
-          <RecentInput label="提交平台" value={item.submission_label} onChange={submission_label => update({ submission_label })} suggestions={recentValues.submission_label || []} placeholder="Moodle / 邮件 / 课堂提交" />
-          <RecentInput label="提交链接" value={item.submission_url} onChange={submission_url => update({ submission_url })} suggestions={recentValues.submission_url || []} placeholder="https://" />
-          <div className="span-2"><RecentInput label="提交要求" value={item.submission_notes} onChange={submission_notes => update({ submission_notes })} suggestions={recentValues.submission_notes || []} placeholder="格式、命名、提交方式等" multiline /></div>
+          <RecentInput label="提交平台" value={submission.submission_label} onChange={value => changeSubmission('submission_label', value)} suggestions={recentValues.submission_label || []} placeholder="Moodle / 邮件 / 课堂提交" />
+          <RecentInput label="提交链接" value={submission.submission_url} onChange={value => changeSubmission('submission_url', value)} suggestions={recentValues.submission_url || []} placeholder="https://" />
+          <div className="span-2"><RecentInput label="提交要求" value={submission.submission_notes} onChange={value => changeSubmission('submission_notes', value)} suggestions={recentValues.submission_notes || []} placeholder="格式、命名、提交方式等" multiline /></div>
         </div>
       </details>
-      <details className="editor-more" open={!!(initial.description || Object.keys(initial.custom_fields || {}).length || initial.status !== 'todo')}>
+      <details className="editor-more" open={!!(initial.description || Object.keys(initial.custom_fields || {}).some(key => key !== plannedStartField) || initial.status !== 'todo')}>
         <summary>说明与更多设置<ChevronDown size={16}/></summary>
         <div className="form-grid">
           <label className="form-field span-2">作业说明<textarea rows={3} value={item.description} onChange={e => update({ description: e.target.value })} placeholder="题目范围、要求或备注" /></label>
           <label className="form-field">状态<select value={item.status} onChange={e => update({ status: e.target.value as Status })}>{Object.entries(statusLabels).map(([key,value]) => <option value={key} key={key}>{value}</option>)}</select></label>
         </div>
-        <div className="custom-fields"><div className="custom-fields-heading"><strong>自定义字段</strong><button type="button" className="button button-quiet" disabled={fieldRows.length >= 40} onClick={() => setFieldRows(rows => [...rows,{ key:'',value:'' }])}>添加字段</button></div>
+        <div className="custom-fields"><div className="custom-fields-heading"><strong>自定义字段</strong><button type="button" className="button button-quiet" disabled={fieldRows.length >= fieldLimit} onClick={() => setFieldRows(rows => [...rows,{ key:'',value:'' }])}>添加字段</button></div>
           {fieldRows.map((row,index) => <div className="custom-field-row" key={index}><input aria-label={`字段 ${index + 1} 名称`} placeholder="字段名，例如教学周" value={row.key} onChange={e => setFieldRows(rows => rows.map((value,i) => i === index ? { ...value,key:e.target.value } : value))} /><input aria-label={`字段 ${index + 1} 内容`} placeholder="内容" value={row.value} onChange={e => setFieldRows(rows => rows.map((value,i) => i === index ? { ...value,value:e.target.value } : value))} /><button type="button" className="icon-button" title="删除字段" onClick={() => setFieldRows(rows => rows.filter((_,i) => i !== index))}><Trash2 size={16} /></button></div>)}
         </div>
       </details>

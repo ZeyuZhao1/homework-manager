@@ -11,7 +11,7 @@ import './overview.css'
 
 const CalendarView = lazy(() => import('./extensions/calendar/CalendarView').then(module => ({ default: module.CalendarView })))
 
-export type OverviewFilter = 'overdue' | 'week' | 'done' | 'all'
+export type OverviewFilter = 'overdue' | 'today' | 'week' | 'done' | 'all'
 
 export function Overview({ assignments, groups, courses, onOpenAssignment, onViewAll, selectedId = '' }: {
   selectedId?: string
@@ -45,9 +45,11 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
   return <div className="overview-content" data-native-overlap>
     <div className="overview-controls" data-native-fixed>
       <div className="overview-meta">
-        <p className="overview-summary" aria-label={`${queue.items.length} 项未提交，${queue.overdueCount} 项逾期`}>
-          <span>{queue.items.length} 项未提交</span>{queue.overdueCount ? <> <span aria-hidden="true">·</span> <span className="is-overdue">{queue.overdueCount} 项逾期</span></> : null}
-        </p>
+        <div className="overview-summary">
+          <span>{queue.items.length} 项未提交</span>
+          {queue.overdueCount ? <button className="text-link is-overdue" onClick={() => onViewAll('overdue')}>{queue.overdueCount} 项逾期</button> : null}
+          <button className="text-link" onClick={() => onViewAll('today')}>今日截止</button>
+        </div>
         <div className="overview-all"><button type="button" aria-label="查看全部作业" data-native-control="overview-all" data-native-symbol="chevron.right" onClick={() => onViewAll('all')}>全部作业 <ChevronRight size={16} aria-hidden="true" /></button></div>
       </div>
       <div className="overview-selectors">

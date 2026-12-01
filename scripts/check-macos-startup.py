@@ -1,0 +1,71 @@
+"""Check the actual app inside a macOS DMG without touching the user's profile."""
+
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def verify_startup(executable, profile, version):
+    data = profile / 'Library/Application Support/app.homeworkbook.local'
+    data.mkdir(parents=True)
+    database = data / 'homework.db'
+    if version is not None:
+        with sqlite3.connect(database) as conn:
+            conn.execute(f'PRAGMA user_version={version}')
+            conn.execute("CREATE TABLE semesters (id TEXT PRIMARY KEY, name TEXT NOT NULL, source_root TEXT NOT NULL DEFAULT '')")
+            conn.execute("INSERT INTO semesters (id,name) VALUES ('smoke-test','Sample Semester')")
+    before = database.read_bytes() if version == 99 else None
+    with (profile / 'launch.log').open('w+b') as log:
+        app = subprocess.Popen([executable], env={**os.environ, 'HOME': str(profile)}, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 20
+            if version != 99:
+                while time.monotonic() < deadline and app.poll() is None:
+                    if database.exists():
+                        with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as conn:
+                            if conn.execute('PRAGMA user_version').fetchone()[0] == 9:
+                                assert conn.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+                                if version is not None:
+                                    assert conn.execute("SELECT name FROM semesters WHERE id='smoke-test'").fetchone() == ('Sample Semester',)
+                                break
+                    time.sleep(.15)
+                else:
+                    raise RuntimeError(f'database did not initialize from schema {version}')
+            time.sleep(4)
+            if app.poll() is not None:
+                log.seek(0)
+                raise RuntimeError(f'app exited for schema {version}: {log.read(2000).decode(errors="replace")}')
+            if before is not None:
+                assert database.read_bytes() == before, 'future database was modified'
+            print(f'macOS app stays running with schema {version if version is not None else "new"}')
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                try:
+                    app.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait()
+
+
+def main():
+    dmg = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix='homework-macos-smoke-') as temp:
+        root = Path(temp)
+        mount = root / 'image'
+        mount.mkdir()
+        subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, dmg], check=True)
+        try:
+            executable = mount / '作业簿.app/Contents/MacOS/homework-manager'
+            for version in (None, 8, 9, 99):
+                verify_startup(executable, root / f'schema-{version}', version)
+        finally:
+            subprocess.run(['hdiutil', 'detach', mount], check=True)
+
+
+if __name__ == '__main__':
+    main()

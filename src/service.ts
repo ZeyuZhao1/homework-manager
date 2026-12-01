@@ -1,11 +1,14 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import type { Assignment, CommonFile, Course, DirectoryEntry, FileHistoryEvent, FileLink, FileRole, LinkBatchInput, LinkInput, ModuleDescriptor, NamingInput, OpenFileResult, RenamePreview, Semester, Settings, Snapshot } from './types'
+import type { Assignment, CommonFile, Course, DirectoryEntry, FileHistoryEvent, FileHistoryPage, FileLink, FileRole, LinkBatchInput, LinkInput, ModuleDescriptor, NamingInput, OpenFileResult, RenamePreview, Semester, Settings, Snapshot } from './types'
 import type { ApplyImport, ImportPreview, RemoteSnapshot } from './importSync'
 import { cloudService, webSync } from './sync/web'
 import type { MacosChromeState } from './types'
 import type { DriveFileInfo } from './drive/types'
+import type { BatchRelinkPreview, BatchRelinkSelection } from './BatchRelinkDialog'
+import type { ApplySemesterReuse, CourseTemplate, SemesterReusePreview, SemesterReuseResult } from './courseReuseModel'
+import type { ReminderResult, ReminderSettings } from './reminders'
 
 const desktop = isTauri()
 const root = 'D:\\share\\University\\Year 1 Fall'
@@ -77,6 +80,13 @@ const localService = {
   async readSystemPrintDocument(fileId: string): Promise<ArrayBuffer> { if (!desktop) throw new Error('浏览器预览无法读取打印文件'); return invoke<ArrayBuffer>('read_system_print_document', { fileId }) },
   async showSystemPrintDialog(): Promise<void> { if (!desktop) throw new Error('浏览器预览无法打开系统打印对话框'); return invoke<void>('show_system_print_dialog') },
   async snapshot(): Promise<Snapshot> { return desktop ? invoke<Snapshot>('load_snapshot') : clone() },
+  async fileHistoryPage(fileId: string, before: string | null): Promise<FileHistoryPage> {
+    if (desktop) return invoke<FileHistoryPage>('file_history_page', { fileId, before })
+    const history = clone().file_history.filter(event => event.file_id === fileId)
+    const start = before ? history.findIndex(event => event.id === before) + 1 : 0
+    const items = history.slice(start, start + 50)
+    return { items, next_before: start + items.length < history.length ? items.at(-1)?.id || null : null }
+  },
   async saveSemester(payload: Semester) {
     if (desktop) return invoke<string>('save_semester', { payload })
     const id = payload.id || newId(); previewState.semesters = [...previewState.semesters.filter(x => x.id !== id), { ...payload, id }]; persist(); return id
@@ -209,6 +219,41 @@ const localService = {
     previewState.files = previewState.files.map(x => x.id === event.file_id ? { ...x, path: event.old_path } : x); event.undone_at = new Date().toISOString(); trackPreview(event.file_id,'rename_undone',event.old_path,undefined,`撤回名称：${event.new_path}`); persist()
   },
   async pickFiles(defaultPath?: string): Promise<string[]> { if (!desktop) return []; const picked = await open({ multiple: true, directory: false, defaultPath }); return picked ? (Array.isArray(picked) ? picked : [picked]) : [] },
+  async previewBatchRelink(directory: string, fileIds: string[]): Promise<BatchRelinkPreview> {
+    if (!desktop) throw new Error('批量修复失效附件需要桌面应用')
+    return invoke('preview_batch_relink', { directory, fileIds })
+  },
+  async applyBatchRelink(directory: string, entries: BatchRelinkSelection[]): Promise<number> {
+    if (!desktop) throw new Error('批量修复失效附件需要桌面应用')
+    return invoke('apply_batch_relink', { directory, entries })
+  },
+  async readCourseTemplate(courseId: string): Promise<CourseTemplate> {
+    if (!desktop) return { submission_label: '', submission_url: '', submission_notes: '', naming_notes: '' }
+    return invoke('read_course_template', { courseId })
+  },
+  async writeCourseTemplate(courseId: string, template: CourseTemplate): Promise<void> {
+    if (!desktop) throw new Error('课程模板需要桌面应用')
+    return invoke('write_course_template', { courseId, template })
+  },
+  async previewSemesterReuse(sourceSemesterId: string): Promise<SemesterReusePreview> {
+    if (!desktop) throw new Error('学期复用需要桌面应用')
+    return invoke('preview_semester_reuse', { sourceSemesterId })
+  },
+  async applySemesterReuse(payload: ApplySemesterReuse): Promise<SemesterReuseResult> {
+    if (!desktop) throw new Error('学期复用需要桌面应用')
+    return invoke('apply_semester_reuse', { payload })
+  },
+  async getAssignmentReminders(): Promise<ReminderResult> {
+    return desktop ? invoke('get_assignment_reminders') : this.refreshAssignmentReminders()
+  },
+  async saveAssignmentReminders(settings: ReminderSettings): Promise<ReminderResult> {
+    if (!desktop) throw new Error('本地提醒需要桌面应用')
+    return invoke('save_assignment_reminders', { settings })
+  },
+  async refreshAssignmentReminders(): Promise<ReminderResult> {
+    if (!desktop) return { settings: { on_start: false, due_minutes: null, show_title: false }, mode: 'preview', permission: 'not_required', scheduled: 0 }
+    return invoke('refresh_assignment_reminders')
+  },
   async pickDirectory(): Promise<string | null> { if (!desktop) return null; const picked = await open({ directory: true, multiple: false }); return typeof picked === 'string' ? picked : null },
   async pickBackupSave(): Promise<string | null> { if (!desktop) return null; return save({ defaultPath: 'homework-backup.db', filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }) },
   async pickBackupOpen(): Promise<string | null> { if (!desktop) return null; const picked = await open({ multiple: false, filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }); return typeof picked === 'string' ? picked : null },

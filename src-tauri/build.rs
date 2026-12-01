@@ -2,13 +2,16 @@ fn main() {
     #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=native/macos_chrome.m");
+        println!("cargo:rerun-if-changed=native/macos_reminders.m");
         cc::Build::new()
             .file("native/macos_chrome.m")
+            .file("native/macos_reminders.m")
             .flag("-fobjc-arc")
             .flag("-Werror=unguarded-availability")
             .compile("homeworkbook_macos_chrome");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
         link_apple_availability_runtime();
     }
     tauri_build::build();

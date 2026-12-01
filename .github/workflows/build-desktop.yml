@@ -86,6 +86,15 @@ jobs:
       # Invoke the local CLI directly: pnpm script forwarding on Windows can
       # consume the separator that Tauri needs before Cargo arguments.
       - run: node node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }} -- --locked
+      - name: Smoke-test the macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          NATIVE_TARGET: ${{ matrix.target }}
+        run: |
+          images=(src-tauri/target/"$NATIVE_TARGET"/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          python3 scripts/check-macos-startup.py "${images[0]}"
       - name: Validate Debian package metadata
         if: runner.os == 'Linux'
         shell: bash

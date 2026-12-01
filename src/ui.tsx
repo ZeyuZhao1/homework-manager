@@ -1,3 +1,4 @@
+import { getPlannedStart, plannedStartField } from './reminders'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
@@ -52,7 +53,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () =
     }
     dialogStack.push(dialog)
     const controls = () => Array.from(dialog.querySelectorAll<HTMLElement>(focusableControls)).filter(element => element.getClientRects().length && !element.closest('[inert]'))
-    const focusFirst = () => (controls()[0] || dialog).focus({ preventScroll: true })
+    const focusFirst = () => (controls().find(control => control.hasAttribute('data-initial-focus')) || controls()[0] || dialog).focus({ preventScroll: true })
     const isTop = () => dialogStack.at(-1) === dialog
     const isMenu = (target: EventTarget | null) => target instanceof Element && !!target.closest('[role="menu"]')
     const keydown = (event: KeyboardEvent) => {
@@ -109,9 +110,13 @@ export function AssignmentMobileSummary({ course, status, due, overdue = false, 
   return <div className="assignment-mobile-summary"><span className="assignment-card-course">{course}{extra ? <span className="assignment-card-extra"> · {extra}</span> : null}</span><div className="assignment-card-meta"><span className={`assignment-card-due ${overdue ? 'date-overdue' : ''}`}>{due}</span><span className="assignment-card-state">{status}</span></div><ChevronRight className="assignment-card-chevron" size={16} aria-hidden="true" /></div>
 }
 
-export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor, groupRows = [], groupLabels = {}, mode = 'assignments', emptyFiltered = false, onResetFilters }: { items: Assignment[]; courses: Course[]; selectedId: string; onSelect: (id: string) => void; filesFor: (id: string) => number; groupRows?: { id:string; sortAt:string|null; node:ReactNode }[]; groupLabels?: Record<string, string>; mode?: 'assignments' | 'plans'; emptyFiltered?: boolean; onResetFilters?: () => void }) {
-  const courseNames = new Map(courses.map(course => [course.id, course.name]))
-  const sortedItems = [...items].sort((a, b) => (a.due_at || '9999').localeCompare(b.due_at || '9999'))
+export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor, groupRows = [], groupLabels = {}, semesters, searchMatches, sortByStart = false, mode = 'assignments', emptyFiltered = false, onResetFilters }: { items: Assignment[]; courses: Course[]; selectedId: string; onSelect: (id: string) => void; filesFor: (id: string) => number; groupRows?: { id:string; sortAt:string|null; node:ReactNode }[]; groupLabels?: Record<string, string>; semesters?: Map<string, string>; searchMatches?: Map<string, string>; sortByStart?: boolean; mode?: 'assignments' | 'plans'; emptyFiltered?: boolean; onResetFilters?: () => void }) {
+  const courseNames = new Map(courses.map(course => {
+    const semester = semesters?.get(course.semester_id)
+    return [course.id, semester ? `${course.name} · ${semester}` : course.name]
+  }))
+  const sortAt = (item: Assignment) => (sortByStart ? getPlannedStart(item) : item.due_at) || '9999'
+  const sortedItems = [...items].sort((a, b) => sortAt(a).localeCompare(sortAt(b)))
   const listKey = JSON.stringify(sortedItems.map(item => item.id))
   const [shown, setShown] = useState({ key: listKey, count: 100 })
   if (shown.key !== listKey) setShown({ key: listKey, count: 100 })
@@ -121,11 +126,12 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
   const rows = [...visibleItems.map(item => {
     const course = courseNames.get(item.course_id) || '未分类课程'
     const fileCount = filesFor(item.id)
+    const match = searchMatches?.get(item.id)
     const seriesTitle = groupLabels[item.id]
     const overdue = dueState(item) === 'overdue'
     const status = <span className={`status status-${item.status}`}>{statusLabels[item.status]}</span>
     const selected = selectedId === item.id
-    return { key: `assignment-${item.id}`, sortAt: item.due_at || '9999', node:
+    return { key: `assignment-${item.id}`, sortAt: sortAt(item), node:
       <tr className={`assignment-row ${selected ? 'selected' : ''}`} onClick={event => {
         event.currentTarget.querySelector('button')?.focus({ preventScroll: true })
         onSelect(item.id)
@@ -135,6 +141,8 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
             <FileText size={18} strokeWidth={1.8} aria-hidden="true" />
             <span>{item.title}{seriesTitle ? <small className="assignment-series-label">{seriesTitle} · 周期作业</small> : null}</span>
           </button>
+          {sortByStart ? <small className="assignment-search-match">计划开始 {fullDate(getPlannedStart(item))}</small> : null}
+          {match ? <small className="assignment-search-match" title={match}>匹配：{match}</small> : null}
           <AssignmentMobileSummary course={course} status={status} due={item.due_at ? dateLabel(item.due_at) : '未设截止时间'} overdue={overdue} extra={seriesTitle ? `${seriesTitle} · 周期作业` : fileCount ? `${fileCount} 个附件` : undefined} />
         </td>
         <td title={course}>{course}</td>
@@ -257,6 +265,7 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
         <select data-native-control="detail-status" data-native-opaque className={`status-select status-${item.status}`} value={item.status} disabled={statusBusy} aria-busy={statusBusy} onChange={event => void changeStatus(event.target.value as Status)} aria-label="作业状态">
           {Object.entries(statusLabels).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
         </select>
+        {item.status === 'done' && urlIsSafe(item.submission_url) ? <button type="button" className="button button-primary" data-native-control="detail-submit" data-native-tint="accent" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>打开提交平台</button> : null}
         <select className="detail-menu detail-add" data-native-control="detail-add" data-native-pull-down data-native-tint="accent"
           aria-label="添加附件" value="" onChange={event => {
             const role = event.currentTarget.value
@@ -268,8 +277,9 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
           aria-label="更多作业操作" value="" onChange={event => {
             if (event.currentTarget.value === 'edit') onEdit()
             if (event.currentTarget.value === 'delete') onDelete()
+            if (event.currentTarget.value === 'ready') void changeStatus('done')
           }}>
-          <option value="" disabled>更多</option><option value="edit">编辑作业…</option><option value="delete">删除作业…</option>
+          <option value="" disabled>更多</option>{(item.status === 'todo' || item.status === 'doing') && !statusBusy ? <option value="ready">标为待提交</option> : null}<option value="edit">编辑作业…</option><option value="delete">删除作业…</option>
         </select>
         <button className="button button-quiet detail-secondary detail-web-action" onClick={onEdit}><Pencil size={16} />编辑</button>
         <button className="button button-quiet detail-secondary detail-web-action danger-hover" onClick={onDelete}><Trash2 size={16} />删除</button>
@@ -300,7 +310,8 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
       </div>}
     </div>
     {addon}
-    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).length ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}{fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{fileHistory.length} 条</em></summary>{historyOpen ? (nonEmptyHistoryGroups.length ? <div className="assignment-history-groups">{nonEmptyHistoryGroups.map(group => <section key={group.key}><h4>{group.label}</h4>{group.events.slice(0,30).map(event => { const asset = filesById.get(event.file_id); return <div className="assignment-history-row" key={event.id}><span className={`file-history-dot event-${event.event_type}`} /><div><div><strong>{historyLabels[event.event_type] || event.event_type}</strong><time>{fullDate(event.occurred_at)}</time></div><button className="assignment-history-file" title={asset ? attachmentLocation(asset) : fileName(event.path)} disabled={!canOpenAttachment(asset, service.isCloud)} onClick={() => { if (asset) void service.openFile(asset.id).catch(error => window.alert(`打开文件失败：${errorText(error)}`)) }}>{asset ? attachmentName(asset) : fileName(event.path)}</button>{event.details ? <small>{event.details}</small> : null}</div></div> })}</section>)}</div> : <div className="history-empty">尚无文件历史；关联解答或题目文件后会开始记录。</div>) : null}</details> : null}{item.source_name || item.source_text ? <details className="source-detail"><summary>来源内容 {item.source_name ? `· ${item.source_name}` : ''}</summary><p>{item.source_text || '没有保存来源原文'}</p></details> : null}</div></div></section>
+    {getPlannedStart(item) ? <div className="detail-notes"><h3>计划开始时间</h3><p>{fullDate(getPlannedStart(item))}</p></div> : null}
+    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}{fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{fileHistory.length} 条</em></summary>{historyOpen ? (nonEmptyHistoryGroups.length ? <div className="assignment-history-groups">{nonEmptyHistoryGroups.map(group => <section key={group.key}><h4>{group.label}</h4>{group.events.slice(0,30).map(event => { const asset = filesById.get(event.file_id); return <div className="assignment-history-row" key={event.id}><span className={`file-history-dot event-${event.event_type}`} /><div><div><strong>{historyLabels[event.event_type] || event.event_type}</strong><time>{fullDate(event.occurred_at)}</time></div><button className="assignment-history-file" title={asset ? attachmentLocation(asset) : fileName(event.path)} disabled={!canOpenAttachment(asset, service.isCloud)} onClick={() => { if (asset) void service.openFile(asset.id).catch(error => window.alert(`打开文件失败：${errorText(error)}`)) }}>{asset ? attachmentName(asset) : fileName(event.path)}</button>{event.details ? <small>{event.details}</small> : null}</div></div> })}</section>)}</div> : <div className="history-empty">尚无文件历史；关联解答或题目文件后会开始记录。</div>) : null}</details> : null}{item.source_name || item.source_text ? <details className="source-detail"><summary>来源内容 {item.source_name ? `· ${item.source_name}` : ''}</summary><p>{item.source_text || '没有保存来源原文'}</p></details> : null}</div></div></section>
 }
 
 export function InlineError({ children }: { children: ReactNode }) { return <div className="inline-error"><AlertCircle size={16} />{children}</div> }

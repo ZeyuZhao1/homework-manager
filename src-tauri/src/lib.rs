@@ -9,18 +9,37 @@ mod window;
 mod macos_chrome;
 mod sync;
 mod service_config;
+mod batch_relink;
+mod course_reuse;
+mod reminders;
 
+use std::sync::Mutex;
 use tauri::Manager;
+
+struct StartupLock(Mutex<()>);
+
+fn initialize_app(app: &tauri::AppHandle) -> Result<tauri::State<'_, db::AppState>, String> {
+    let startup = app.state::<StartupLock>();
+    let _guard = startup.0.lock().map_err(|_| "无法初始化数据库")?;
+    if let Some(state) = app.try_state::<db::AppState>() { return Ok(state); }
+    app.manage(db::init(app)?);
+    Ok(app.state::<db::AppState>())
+}
 
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let state = db::init(app.handle()).map_err(std::io::Error::other)?;
-            app.manage(state);
+            app.manage(StartupLock(Mutex::new(())));
+            // The startup screen can present initialization errors through load_snapshot.
+            // Returning an error from the Tauri setup hook aborts the application.
+            let _ = initialize_app(app.handle());
+            reminders::start_runtime(app.handle());
             if let Some(window) = app.get_webview_window("main") {
-                window::prepare_main_window(&window)?;
+                if window::prepare_main_window(&window).is_err() {
+                    let _ = window.show();
+                }
             }
             Ok(())
         })
@@ -47,6 +66,16 @@ pub fn run() {
             macos_chrome::update_macos_chrome,
             macos_chrome::update_macos_content_controls,
             db::load_snapshot,
+            db::file_history_page,
+            batch_relink::preview_batch_relink,
+            batch_relink::apply_batch_relink,
+            course_reuse::read_course_template,
+            course_reuse::write_course_template,
+            course_reuse::preview_semester_reuse,
+            course_reuse::apply_semester_reuse,
+            reminders::get_assignment_reminders,
+            reminders::save_assignment_reminders,
+            reminders::refresh_assignment_reminders,
             db::save_semester,
             db::delete_semester,
             db::save_course,
@@ -82,6 +111,9 @@ pub fn run() {
             modules::invoke_module,
             modules::manage_builtin_module,
             modules::assignment_import::get_config,
+            modules::assignment_import::get_cloud_ai_config,
+            modules::assignment_import::analyze_assignment_in_cloud,
+            modules::assignment_import::cancel_assignment_analysis,
             modules::assignment_import::save_pasted_image,
             modules::assignment_import::save_provider,
             modules::assignment_import::delete_provider,

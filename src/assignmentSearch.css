@@ -1,0 +1,11 @@
+.assignment-search-options { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 6px 16px; margin-block: 8px; }
+.assignment-search-row, .assignment-search-date-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.assignment-search-row > select { min-width: 0; max-width: min(100%, 220px); }
+.assignment-search-row > select, .assignment-search-row .button, .assignment-search-dates summary { min-height: 34px; }
+.assignment-search-dates summary { display: list-item; box-sizing: border-box; cursor: pointer; padding: 6px 8px; color: var(--text); }
+.assignment-search-date-fields { padding: 6px 0; }
+.assignment-search-date-fields label { display: inline-flex; align-items: center; gap: 5px; }
+.assignment-search-match { display: block; color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
+  .assignment-search-row > select, .assignment-search-row .button, .assignment-search-dates summary { min-height: 44px; }
+}

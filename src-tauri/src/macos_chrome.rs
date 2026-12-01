@@ -13,6 +13,8 @@ pub struct ChromeState {
     show_plans: bool,
     show_search: bool,
     search_reset: u32,
+    #[serde(default)]
+    search_text: String,
     show_add_assignment: bool,
     can_add_assignment: bool,
     assignment_filter: Option<AssignmentFilter>,
@@ -123,6 +125,7 @@ mod tests {
             "showPlans": false,
             "showSearch": true,
             "searchReset": 7,
+            "searchText": "实验",
             "showAddAssignment": true,
             "canAddAssignment": true,
             "assignmentFilter": { "selected": "open", "options": [{ "id": "open", "name": "未提交" }] },

@@ -72,7 +72,8 @@ pnpm cloud:deploy --config /absolute/outside-checkout/homework-cloud-private/clo
 | Secret | 何时需要 |
 | --- | --- |
 | `BOOTSTRAP_SECRET` | 首次认领自己的个人空间；由部署者生成强随机值并妥善保管 |
-| `AI_CREDENTIAL_ENCRYPTION_KEY` | 使用网页 AI 密钥管理时需要，独立随机 32 字节，以 64 位十六进制保存 |
+| `AI_CREDENTIAL_MLKEM_SEED` | 网页和桌面的云端 AI 密钥保护所需。独立随机 64 字节，以 128 位十六进制保存 |
+| `AI_CREDENTIAL_ENCRYPTION_KEY` | 仅在需要读取或升级旧版 AES-GCM 云端凭据时保留原值 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 可选 GitHub 身份恢复；使用自己注册的 OAuth App |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 可选 Google 身份恢复；使用自己注册的 Web OAuth 客户端 |
 | `DRIVE_GOOGLE_CLIENT_ID` / `DRIVE_GOOGLE_CLIENT_SECRET` | 可选 Drive 关联；使用自己独立注册的 Drive Web OAuth 客户端 |
@@ -80,10 +81,12 @@ pnpm cloud:deploy --config /absolute/outside-checkout/homework-cloud-private/clo
 
 ```bash
 pnpm cloud:deploy --config /absolute/outside-checkout/homework-cloud-private/cloud.json --secret BOOTSTRAP_SECRET
-pnpm cloud:deploy --config /absolute/outside-checkout/homework-cloud-private/cloud.json --secret AI_CREDENTIAL_ENCRYPTION_KEY
+pnpm cloud:deploy --config /absolute/outside-checkout/homework-cloud-private/cloud.json --secret AI_CREDENTIAL_MLKEM_SEED
 ```
 
-命令会由 Wrangler 提示输入值；`--secret` 后仅填写名称。可对表中其他 Secret 使用相同方式。网页 AI 提供商 Key 在已授权网页的 AI 设置中填写，不与桌面 Key 自动共享。旧 `AI_PROVIDER_KEYS` Secret 仅为兼容来源，新部署无需设置。
+Wrangler 会提示输入值。`--secret` 后仅填写名称。部署者可用密码管理器或本地 `openssl rand -hex 64` 生成独立的 ML-KEM 种子，将值直接提交给提示并安全备份。生产模板启用 Workers 的 `webcrypto_modern_algorithms` 兼容标志。请保留现有种子以便恢复，替换种子会使已有后量子密文无法读取。
+
+服务商 Key 在已授权网页的 AI 设置中填写，配对桌面可以主动选择使用云端调用。升级时保留原 `AI_CREDENTIAL_ENCRYPTION_KEY`，并在网页对已有 AES-GCM 凭据使用「升级密钥保护」。升级后还可以从网页替换或清除密钥。更早的、未绑定服务商地址的凭据需要重新填写。
 
 请把两个加密主密钥分别保存在个人密码管理器中，不要在普通升级时重新生成。主密钥丢失后，R2 中已有的加密凭据无法恢复，必须重新配置或重新授权。初始化密钥由你创建，不从项目维护者或 GitHub 获取；已有空间不能靠它被重新认领。
 

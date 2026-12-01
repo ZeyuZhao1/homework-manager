@@ -15,6 +15,6 @@ export const module: AppModule = {
   descriptor: manifest,
   savedMessage: '模块结果已创建为作业',
   Action: ({ onOpen }) => <button className="button button-quiet" onClick={onOpen}><Sparkles size={17} />{actionLabel}</button>,
-  Overlay: ({ snapshot, onClose, onSettings, onSaved }) => <Suspense fallback={null}><AiDrawer courses={snapshot.courses} onClose={onClose} onSettings={onSettings} onSaved={onSaved} /></Suspense>,
+  Overlay: ({ snapshot, onClose, onSaved }) => <Suspense fallback={null}><AiDrawer courses={snapshot.courses} onClose={onClose} onSaved={onSaved} /></Suspense>,
   SettingsCard: ({ enabled, onToggle }) => <Suspense fallback={<section className="settings-card">正在加载模块设置…</section>}><SettingsCard enabled={enabled} onToggle={onToggle} /></Suspense>,
 }

@@ -12,6 +12,9 @@ use tauri::State;
 
 const MAX_FILE: usize = 20 * 1024 * 1024;
 const MAX_BODY: usize = 2 * 1024 * 1024;
+const MAX_FIELD_CODE_UNITS: usize = 100_000;
+const DEFAULT_PAGE_LIMIT: usize = 500;
+const RESPONSE_TOO_LARGE: &str = "同步响应超出大小限制";
 static RUNNING: AtomicBool = AtomicBool::new(false);
 struct Running;
 impl Drop for Running {
@@ -97,6 +100,62 @@ struct Config {
     last_synced_at: Option<String>,
     #[serde(default)]
     error: Option<String>,
+}
+
+/// Reuse the existing device authorization and its bound origin. Only the
+/// explicit AI commands construct requests through this connection.
+pub(crate) struct CloudAiConnection(Config);
+
+impl CloudAiConnection {
+    pub(crate) async fn open(state: &AppState) -> Result<Self, String> {
+        let config = read_config(state)?;
+        ensure_active(state, &config)?;
+        let health = request(&config, reqwest::Method::GET, "/api/health", None, false).await?;
+        if health.get("service").and_then(Value::as_str) != Some("homework-personal-sync")
+            || health
+                .pointer("/capabilities/ai_desktop_proxy")
+                .and_then(Value::as_bool)
+                != Some(true)
+        {
+            return Err("当前个人云版本不支持桌面 AI 调用，请先更新个人云服务".into());
+        }
+        Ok(Self(config))
+    }
+
+    pub(crate) fn origin(&self) -> &str {
+        &self.0.server_url
+    }
+
+    pub(crate) fn ensure_active(&self, state: &AppState) -> Result<(), String> {
+        ensure_active(state, &self.0)
+    }
+
+    pub(crate) fn config_request(
+        &self,
+        state: &AppState,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        self.request(state, reqwest::Method::GET, "/api/ai/desktop/config")
+    }
+
+    pub(crate) fn analysis_request(
+        &self,
+        state: &AppState,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        self.request(state, reqwest::Method::POST, "/api/ai/desktop/analyze")
+    }
+
+    fn request(
+        &self,
+        state: &AppState,
+        method: reqwest::Method,
+        path: &'static str,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        self.ensure_active(state)?;
+        let origin = validate_url(self.origin())?;
+        Ok(client()?
+            .request(method, format!("{origin}{path}"))
+            .bearer_auth(secret(&self.0.device_id)?))
+    }
 }
 
 // All names below are compile-time constants. Paths, native signatures and credentials are absent.
@@ -197,7 +256,7 @@ const SPECS: &[Spec] = &[
         table: "assignment_import_settings",
         key: "key",
         columns: &["value"],
-        filter: "key IN ('assignment_provider_id','material_provider_id')",
+        filter: "key IN ('assignment_provider_id','material_provider_id','assignment_fallback_provider_ids')",
     },
     Spec {
         kind: "recurring_series",
@@ -584,7 +643,10 @@ fn client() -> Result<reqwest::Client, String> {
 async fn json_response(mut r: reqwest::Response) -> Result<Value, String> {
     let status = r.status();
     if !status.is_success() {
-        let reason = if status == reqwest::StatusCode::BAD_REQUEST {
+        let reason = if matches!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::PAYLOAD_TOO_LARGE
+        ) {
             sync_rejection(&mut r).await
         } else {
             None
@@ -595,12 +657,12 @@ async fn json_response(mut r: reqwest::Response) -> Result<Value, String> {
         });
     }
     if r.content_length().is_some_and(|n| n > MAX_BODY as u64) {
-        return Err("同步响应超出大小限制".into());
+        return Err(RESPONSE_TOO_LARGE.into());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(|_| "同步响应读取失败")? {
         if bytes.len() + chunk.len() > MAX_BODY {
-            return Err("同步响应超出大小限制".into());
+            return Err(RESPONSE_TOO_LARGE.into());
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -609,6 +671,7 @@ async fn json_response(mut r: reqwest::Response) -> Result<Value, String> {
     }
     serde_json::from_slice(&bytes).map_err(|_| "同步服务返回格式无效".into())
 }
+
 async fn sync_rejection(response: &mut reqwest::Response) -> Option<&'static str> {
     const LIMIT: usize = 2048;
     let mut body = Vec::new();
@@ -627,6 +690,10 @@ async fn sync_rejection(response: &mut reqwest::Response) -> Option<&'static str
         "Missing parent" => Some("服务器缺少关联记录"),
         "Occurrences are server managed" => Some("周期作业实例由服务端管理"),
         "Invalid recurrence configuration" => Some("周期计划配置无效"),
+        "Value too long" => Some("有文本字段超过同步限制，请缩短该字段后再同步"),
+        "Sync entry exceeds response limit" => Some("云端有单条记录超过 2 MiB 响应限制，当前游标无法继续。记录未跳过"),
+        "Entity exceeds sync response limit" => Some("此变更将导致云端单条记录超过 2 MiB，请缩短内容后再同步。本机数据已保留"),
+        "Request too large" => Some("本次同步请求超过 2 MiB，请缩短单条记录中的内容"),
         _ => None,
     }
 }
@@ -1021,13 +1088,19 @@ fn configure_enabled(conn: &mut Connection, enabled: bool) -> Result<(), String>
     tx.commit().map_err(sql_error)
 }
 fn pending(conn: &Connection, limit: usize) -> Result<Vec<Operation>, String> {
+    pending_for_wire(conn, limit, true)
+}
+
+fn pending_for_wire(conn: &Connection, limit: usize, ai_routing: bool) -> Result<Vec<Operation>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT operation_id,entity_type,entity_id,data FROM sync_outbox ORDER BY id LIMIT ?1",
+            "SELECT operation_id,entity_type,entity_id,data FROM sync_outbox
+             WHERE ?2 OR NOT (entity_type='ai_setting' AND entity_id='assignment_fallback_provider_ids')
+             ORDER BY id LIMIT ?1",
         )
         .map_err(sql_error)?;
     let rows = stmt
-        .query_map([limit as i64], |r| {
+        .query_map(params![limit as i64, ai_routing], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -1413,7 +1486,9 @@ fn replay_active(
     {
         return Err("同步已暂停或设备连接已改变".into());
     }
-    replay(&mut conn, response)?;
+    if !response.changes.is_empty() || !response.acknowledged.is_empty() || phase.is_some() {
+        replay(&mut conn, response)?;
+    }
     if let Some(phase) = phase {
         conn.execute(
             "UPDATE sync_runtime SET baseline_pending=?1 WHERE id=1",
@@ -1427,6 +1502,11 @@ fn replay_active(
 fn supports_course_paths(health: &Value) -> bool {
     health.get("service").and_then(Value::as_str) == Some("homework-personal-sync")
         && health.pointer("/capabilities/course_paths").and_then(Value::as_bool) == Some(true)
+}
+
+fn supports_ai_provider_fallback(health: &Value) -> bool {
+    health.get("service").and_then(Value::as_str) == Some("homework-personal-sync")
+        && health.pointer("/capabilities/ai_provider_fallback").and_then(Value::as_bool) == Some(true)
 }
 
 fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
@@ -1470,14 +1550,200 @@ fn queue_deferred_course_paths(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn field_exceeds_wire_limit(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.encode_utf16().take(MAX_FIELD_CODE_UNITS + 1).count() > MAX_FIELD_CODE_UNITS
+    })
+}
+
+fn sync_field_label(field: &str) -> &str {
+    match field {
+        "title" | "assignment_title" => "作业标题",
+        "source_text" => "来源原文",
+        "source_name" => "来源平台",
+        "description" => "说明",
+        "submission_label" => "提交位置",
+        "submission_url" => "提交链接",
+        "submission_notes" => "提交备注",
+        "note" => "备注",
+        "name" => "名称",
+        _ => field,
+    }
+}
+
+fn current_sync_fields(conn: &Connection, change: &Mutation) -> Result<Option<Value>, String> {
+    let Some(spec) = SPECS.iter().find(|spec| spec.kind == change.entity_type) else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT {} FROM {} x WHERE {}=?1 AND ({})",
+        object(spec, "x"),
+        spec.table,
+        prefixed(spec.key, "x"),
+        filter(spec, "x")
+    );
+    let data = conn
+        .query_row(&sql, [&change.entity_id], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(sql_error)?;
+    data.map(|data| serde_json::from_str(&data).map_err(|_| "本地同步数据无效".into()))
+        .transpose()
+}
+
+fn outbound_limit_error(
+    conn: &Connection,
+    operation: &mut Operation,
+) -> Result<Option<String>, String> {
+    for change in &mut operation.changes {
+        let Some(fields) = change.data.as_ref().and_then(Value::as_object) else {
+            continue;
+        };
+        let oversized: Vec<String> = fields
+            .iter()
+            .filter(|(_, value)| field_exceeds_wire_limit(value))
+            .map(|(field, _)| field.clone())
+            .collect();
+        if oversized.is_empty() {
+            continue;
+        }
+        // Legacy workers rejected this length as well. Reuse any corrected field from
+        // local data while preserving the old operation ID and dependency order.
+        let current = current_sync_fields(conn, change)?;
+        let data = change
+            .data
+            .as_mut()
+            .and_then(Value::as_object_mut)
+            .ok_or("待同步数据损坏")?;
+        for field in oversized {
+            if let Some(value) = current
+                .as_ref()
+                .and_then(|value| value.get(&field))
+                .filter(|value| !field_exceeds_wire_limit(value))
+            {
+                data.insert(field, value.clone());
+            } else {
+                return Ok(Some(format!(
+                    "待同步记录 {}（{}）的{}超过 {MAX_FIELD_CODE_UNITS} 个 UTF-16 代码单元。原始内容仍在本机。请编辑该记录并缩短该字段后再同步",
+                    change.entity_id, change.entity_type, sync_field_label(&field)
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn sync_request_body(cursor: i64, operations: Vec<Operation>) -> Result<Value, String> {
+    let mut body = json!({"cursor":cursor,"operations":[],"limit":DEFAULT_PAGE_LIMIT});
+    let mut bytes = serde_json::to_vec(&body).map_err(|_| "同步数据无效")?.len();
+    let encoded = body["operations"].as_array_mut().ok_or("同步数据无效")?;
+    for operation in operations {
+        let operation = serde_json::to_value(operation).map_err(|_| "同步数据无效")?;
+        let size = serde_json::to_vec(&operation)
+            .map_err(|_| "同步数据无效")?
+            .len()
+            + usize::from(!encoded.is_empty());
+        if bytes + size > MAX_BODY {
+            if encoded.is_empty() {
+                let entity_id = operation["changes"][0]["entity_id"]
+                    .as_str()
+                    .unwrap_or_default();
+                return Err(format!("待同步记录 {entity_id} 超过 2 MiB 请求限制。内容仍在本机，请缩短该记录中的长文本后再同步"));
+            }
+            break;
+        }
+        encoded.push(operation);
+        bytes += size;
+    }
+    Ok(body)
+}
+
+fn checked_sync_response(body: &Value, response: Value) -> Result<Response, String> {
+    let response: Response = serde_json::from_value(response).map_err(|_| "同步响应格式无效")?;
+    let cursor = body["cursor"].as_i64().ok_or("同步游标无效")?;
+    let operations = body["operations"].as_array().ok_or("同步操作格式无效")?;
+    let mut seq = cursor;
+    for change in &response.changes {
+        if change.seq <= seq {
+            return Err("同步响应的记录顺序无效".into());
+        }
+        seq = change.seq;
+    }
+    if response.cursor != seq {
+        return Err("同步响应的游标与记录不符".into());
+    }
+    if response.acknowledged.len() != operations.len()
+        || operations.iter().any(|operation| {
+            !response
+                .acknowledged
+                .iter()
+                .any(|id| operation["operation_id"].as_str() == Some(id))
+        })
+    {
+        return Err("同步服务未完整确认待发送的操作，请重试".into());
+    }
+    if response.has_more && response.changes.is_empty() && response.acknowledged.is_empty() {
+        return Err("同步服务未返回可推进游标的记录".into());
+    }
+    Ok(response)
+}
+
+async fn bounded_sync_page<F, Fut>(
+    mut body: Value,
+    limit: &mut usize,
+    mut send: F,
+) -> Result<Response, String>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    loop {
+        body["limit"] = json!(*limit);
+        match send(body.clone()).await {
+            Ok(value) => return checked_sync_response(&body, value),
+            Err(error) if error == RESPONSE_TOO_LARGE => {
+                if *limit > 1 {
+                    *limit /= 2;
+                } else if body["operations"]
+                    .as_array()
+                    .is_some_and(|ops| !ops.is_empty())
+                {
+                    // The old Worker might have committed the push before sending a large page.
+                    // Pull without acknowledgments and keep the original operation IDs queued.
+                    body["operations"] = json!([]);
+                } else {
+                    return Err(format!(
+                        "云端游标 {} 之后的单条记录超过 2 MiB 响应限制。记录未跳过",
+                        body["cursor"]
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn request_sync_page(
+    state: &AppState,
+    config: &Config,
+    body: Value,
+    limit: &mut usize,
+) -> Result<Response, String> {
+    bounded_sync_page(body, limit, |body| async move {
+        ensure_active(state, config)?;
+        request(config, reqwest::Method::POST, "/api/sync", Some(body), true).await
+    })
+    .await
+}
+
 async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String> {
     ensure_active(state, config)?;
-    let course_paths = request(config, reqwest::Method::GET, "/api/health", None, false)
-        .await
-        .is_ok_and(|health| supports_course_paths(&health));
+    let health = request(config, reqwest::Method::GET, "/api/health", None, false).await.ok();
+    let course_paths = health.as_ref().is_some_and(supports_course_paths);
+    let ai_routing = health.as_ref().is_some_and(supports_ai_provider_fallback);
+    let mut page_limit = DEFAULT_PAGE_LIMIT;
     for round in 0..100 {
         ensure_active(state, config)?;
-        let (cursor, mut operations, baseline_pending) = {
+        let (cursor, operations, baseline_pending, blocked) = {
             let mut conn = state.db.lock().map_err(|_| "数据库繁忙")?;
             let tx = conn.transaction().map_err(sql_error)?;
             seed_files(&tx)?;
@@ -1491,58 +1757,69 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
                     |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
                 )
                 .map_err(sql_error)?;
-            let operations = pending(&tx, 100)?;
+            let mut operations = pending_for_wire(&tx, 100, ai_routing)?;
+            prepare_wire_operations(&mut operations, course_paths);
+            let mut blocked = None;
+            let mut ready = 0;
+            for operation in &mut operations {
+                blocked = outbound_limit_error(&tx, operation)?;
+                if blocked.is_some() {
+                    break;
+                }
+                ready += 1;
+            }
+            operations.truncate(ready);
             tx.commit().map_err(sql_error)?;
-            (cursor, operations, phase)
+            (cursor, operations, phase, blocked)
         };
         if baseline_pending == 1 {
             // Pause cloud generation before importing any existing occurrence/assignment pair.
-            let value = request(
+            let response = request_sync_page(
+                state,
                 config,
-                reqwest::Method::POST,
-                "/api/sync",
-                Some(json!({"cursor":cursor,"operations":[],"baseline":"begin","limit":500})),
-                true,
+                json!({"cursor":cursor,"operations":[],"baseline":"begin"}),
+                &mut page_limit,
             )
             .await?;
-            let response: Response =
-                serde_json::from_value(value).map_err(|_| "同步基线响应无效")?;
             replay_active(state, config, &response, Some(2))?;
             continue;
         }
-        prepare_wire_operations(&mut operations, course_paths);
-        let mut body = json!({"cursor":cursor,"operations":operations,"limit":500});
-        while serde_json::to_vec(&body).map_err(|_| "同步数据无效")?.len() > MAX_BODY {
-            let operations = body["operations"].as_array_mut().ok_or("同步数据无效")?;
-            if operations.len() <= 1 {
-                return Err("单条同步数据超出大小限制".into());
-            }
-            operations.pop();
-        }
-        ensure_active(state, config)?;
-        let value = request(config, reqwest::Method::POST, "/api/sync", Some(body), true).await?;
-        let response: Response = serde_json::from_value(value).map_err(|_| "同步响应格式无效")?;
+        let pull_only = operations.is_empty();
+        let body = sync_request_body(cursor, operations)?;
+        let response = request_sync_page(state, config, body, &mut page_limit).await?;
         replay_active(state, config, &response, None)?;
         config.last_synced_at = Some(response.server_time);
         config.error = None;
         let has_pending = {
             let conn = state.db.lock().map_err(|_| "数据库繁忙")?;
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox)", [], |r| {
-                r.get::<_, bool>(0)
-            })
-            .map_err(sql_error)?
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_outbox
+                 WHERE ?1 OR NOT (entity_type='ai_setting' AND entity_id='assignment_fallback_provider_ids'))",
+                [ai_routing],
+                |row| row.get::<_, bool>(0),
+            ).map_err(sql_error)?
         };
-        if !response.has_more && !has_pending {
-            if baseline_pending == 2 {
-                ensure_active(state, config)?;
-                let value=request(config,reqwest::Method::POST,"/api/sync",Some(json!({"cursor":response.cursor,"operations":[],"baseline":"complete","limit":500})),true).await?;
-                let completion: Response =
-                    serde_json::from_value(value).map_err(|_| "同步基线完成响应无效")?;
-                replay_active(state, config, &completion, Some(0))?;
-                // Cloud generation can now publish new records. Drain any resulting pages as well.
-                continue;
+        if !response.has_more {
+            if has_pending && pull_only {
+                if let Some(error) = blocked {
+                    return Err(error);
+                }
             }
-            return Ok(());
+            if !has_pending {
+                if baseline_pending == 2 {
+                    let completion = request_sync_page(
+                        state,
+                        config,
+                        json!({"cursor":response.cursor,"operations":[],"baseline":"complete"}),
+                        &mut page_limit,
+                    )
+                    .await?;
+                    replay_active(state, config, &completion, Some(0))?;
+                    // Cloud generation can now publish new records. Drain any resulting pages as well.
+                    continue;
+                }
+                return Ok(());
+            }
         }
     }
     Err("本轮同步量较大，请再次同步以继续".into())
@@ -1912,6 +2189,157 @@ mod tests {
         }
     }
     #[test]
+    fn legacy_response_fallback_preserves_the_cursor_and_operation_ids() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let mut limit = DEFAULT_PAGE_LIMIT;
+        let page = tauri::async_runtime::block_on(bounded_sync_page(
+            json!({"cursor":4,"operations":[{"operation_id":"push","changes":[]}]}),
+            &mut limit,
+            |body| {
+                let response = if body["limit"] == 500 {
+                    Err(RESPONSE_TOO_LARGE.into())
+                } else {
+                    Ok(json!({"cursor":5,"changes":[{"entity_type":"semester","entity_id":"s","data":null,"seq":5}],"acknowledged":["push"],"has_more":true,"server_time":""}))
+                };
+                sent.borrow_mut().push(body);
+                std::future::ready(response)
+            },
+        )).unwrap();
+        let sent = sent.into_inner();
+        assert_eq!(
+            sent.iter()
+                .map(|body| body["limit"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [500, 250]
+        );
+        assert!(sent
+            .iter()
+            .all(|body| body["cursor"] == 4 && body["operations"][0]["operation_id"] == "push"));
+        assert_eq!(page.cursor, 5);
+        assert_eq!(page.acknowledged, ["push"]);
+        assert!(page.has_more);
+        assert_eq!(limit, 250);
+    }
+
+    #[test]
+    fn legacy_fallback_can_pull_without_acknowledgments_and_stops_on_one_large_entry() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let mut limit = 1;
+        let body = json!({"cursor":4,"operations":[{"operation_id":"push","changes":[]}]});
+        let page = tauri::async_runtime::block_on(bounded_sync_page(body.clone(), &mut limit, |body| {
+            let response = if body["operations"].as_array().unwrap().is_empty() {
+                Ok(json!({"cursor":5,"changes":[{"entity_type":"semester","entity_id":"s","data":null,"seq":5}],"acknowledged":[],"has_more":true,"server_time":""}))
+            } else {
+                Err(RESPONSE_TOO_LARGE.into())
+            };
+            sent.borrow_mut().push(body);
+            std::future::ready(response)
+        })).unwrap();
+        assert!(page.acknowledged.is_empty());
+        assert_eq!(page.cursor, 5);
+        assert!(sent.borrow().iter().all(|body| body["cursor"] == 4));
+        assert_eq!(sent.into_inner().len(), 2);
+        let err = tauri::async_runtime::block_on(bounded_sync_page(body, &mut limit, |_| {
+            std::future::ready(Err(RESPONSE_TOO_LARGE.into()))
+        }))
+        .unwrap_err();
+        assert!(err.contains("游标 4") && err.contains("记录未跳过"));
+    }
+
+    #[test]
+    fn validates_acknowledgments_even_when_the_cursor_cannot_advance() {
+        let request = json!({"cursor":4,"operations":[{"operation_id":"push","changes":[]}]});
+        let response = json!({"cursor":4,"changes":[],"acknowledged":["push"],"has_more":true,"server_time":""});
+        assert!(checked_sync_response(&request, response.clone()).is_ok());
+        let mut wrong_ack = response.clone();
+        wrong_ack["acknowledged"] = json!(["another-operation"]);
+        assert!(checked_sync_response(&request, wrong_ack)
+            .unwrap_err()
+            .contains("未完整确认"));
+        let mut wrong_cursor = response;
+        wrong_cursor["cursor"] = json!(5);
+        assert!(checked_sync_response(&request, wrong_cursor)
+            .unwrap_err()
+            .contains("游标"));
+    }
+
+    #[test]
+    fn oversized_local_fields_can_be_corrected_without_losing_the_pending_record() {
+        let conn = database();
+        enable(&conn);
+        let too_long = "𠮷".repeat(50_001);
+        conn.execute(
+            "UPDATE assignments SET source_text=?1 WHERE id='a'",
+            [&too_long],
+        )
+        .unwrap();
+        let mut batch = pending(&conn, 100).unwrap();
+        let operation_id = batch[0].operation_id.clone();
+        let error = outbound_limit_error(&conn, &mut batch[0]).unwrap().unwrap();
+        assert!(
+            error.contains("来源原文") && error.contains("100000") && error.contains("仍在本机")
+        );
+        assert_eq!(
+            batch[0].changes[0].data.as_ref().unwrap()["source_text"],
+            too_long
+        );
+        // An edit while paused can restore the last server value without a new outbox entry.
+        conn.execute("UPDATE sync_runtime SET enabled=0 WHERE id=1", [])
+            .unwrap();
+        let shorter = "𠮷".repeat(50_000);
+        conn.execute(
+            "UPDATE assignments SET source_text=?1 WHERE id='a'",
+            [&shorter],
+        )
+        .unwrap();
+        assert_eq!(pending(&conn, 100).unwrap().len(), 1);
+        assert!(outbound_limit_error(&conn, &mut batch[0])
+            .unwrap()
+            .is_none());
+        assert_eq!(batch[0].operation_id, operation_id);
+        assert_eq!(
+            batch[0].changes[0].data.as_ref().unwrap()["source_text"],
+            shorter
+        );
+        assert_eq!(
+            pending(&conn, 100).unwrap()[0].changes[0]
+                .data
+                .as_ref()
+                .unwrap()["source_text"],
+            too_long
+        );
+    }
+
+    #[test]
+    fn legacy_worker_keeps_ai_fallback_order_local_until_upgrade() {
+        let mut conn = database();
+        conn.execute_batch("CREATE TABLE assignment_import_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);").unwrap();
+        install_triggers(&conn).unwrap();
+        enable(&conn);
+        let setting = "assignment_fallback_provider_ids";
+        let order = r#"["backup-a","backup-b"]"#;
+        conn.execute("INSERT INTO assignment_import_settings(key,value) VALUES(?1,?2)", [setting, order]).unwrap();
+        conn.execute("UPDATE assignments SET title='Edited' WHERE id='a'", []).unwrap();
+        let pending_before = pending(&conn, 100).unwrap();
+        assert_eq!(pending_before.len(), 2);
+        let wire = pending_for_wire(&conn, 100, false).unwrap();
+        assert_eq!(wire.len(), 1);
+        assert_eq!(wire[0].changes[0].data.as_ref().unwrap()["title"], "Edited");
+        replay(&mut conn, &response(vec![], wire.into_iter().map(|op| op.operation_id).collect())).unwrap();
+        assert!(pending_for_wire(&conn, 100, false).unwrap().is_empty());
+        assert_eq!(conn.query_row("SELECT value FROM assignment_import_settings WHERE key=?1", [setting], |row| row.get::<_, String>(0)).unwrap(), order);
+
+        let upgraded = pending_for_wire(&conn, 100, true).unwrap();
+        assert_eq!(upgraded.len(), 1);
+        assert_eq!(upgraded[0].operation_id, pending_before[0].operation_id);
+        assert_eq!(upgraded[0].changes[0].data, Some(json!({"value":order})));
+        replay(&mut conn, &response(vec![Entity {
+            entity_type: "ai_setting".into(), entity_id: setting.into(), data: Some(json!({"value":order})), seq: 1,
+        }], vec![upgraded[0].operation_id.clone()])).unwrap();
+        assert!(pending(&conn, 100).unwrap().is_empty());
+    }
+
+    #[test]
     fn legacy_server_syncs_records_and_upgrade_backfills_deferred_paths() {
         let mut conn = database();
         enable(&conn);
@@ -1958,6 +2386,43 @@ mod tests {
         }], vec![upgraded.remove(0).operation_id])).unwrap();
         queue_deferred_course_paths(&conn).unwrap();
         assert!(pending(&conn, 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cloud_ai_fails_before_network_when_unpaired_paused_or_retargeted() {
+        let directory = std::env::temp_dir().join(format!("cloud-ai-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let state = AppState {
+            db: std::sync::Mutex::new(database()),
+            modules_dir: directory.join("modules"),
+        };
+        let origin = "http://127.0.0.1:9";
+        crate::service_config::select_origin(&service_config_path(&state).unwrap(), origin)
+            .unwrap();
+        let open = || tauri::async_runtime::block_on(CloudAiConnection::open(&state));
+        assert_eq!(open().err().as_deref(), Some("请先配对设备"));
+
+        let paired = Config {
+            server_url: origin.into(),
+            device_id: "test-device".into(),
+            ..Config::default()
+        };
+        write_config(&state, &paired).unwrap();
+        assert_eq!(open().err().as_deref(), Some("同步已暂停"));
+
+        enable(&state.db.lock().unwrap());
+        let bound = CloudAiConnection(paired);
+        crate::service_config::select_origin(
+            &service_config_path(&state).unwrap(),
+            "http://127.0.0.1:10",
+        )
+        .unwrap();
+        assert!(bound
+            .analysis_request(&state)
+            .err()
+            .unwrap()
+            .contains("连接已改变"));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

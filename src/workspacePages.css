@@ -225,3 +225,17 @@
   }
 }
 .app-shell[data-touch-layout] .file-workspace .page-header p { display: block; margin: 2px 0 0; }
+
+.file-workspace { container-type: inline-size; }
+@container (min-width: 620px) {
+  .file-workspace .file-page-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    padding-block: 10px;
+  }
+  .file-workspace .file-page-row .file-page-actions {
+    grid-column: 3;
+    justify-content: flex-end;
+    max-width: 270px;
+  }
+}

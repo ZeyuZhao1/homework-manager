@@ -1,4 +1,4 @@
-import { entityTypes, type CloudSnapshot, type EntityType, type SyncEntity, type SyncMutation } from '../../src/sync/protocol'
+import { entityTypes, oversizedSyncTextField, syncLimits, type CloudSnapshot, type EntityType, type SyncEntity, type SyncMutation, type SyncResponse } from '../../src/sync/protocol'
 
 export function validDriveId(value: unknown): value is string { return typeof value === 'string' && /^[-_A-Za-z0-9]{10,180}$/.test(value) }
 export function validResourceKey(value: unknown): value is string | undefined { return value === undefined || typeof value === 'string' && value.length <= 256 && /^[-_A-Za-z0-9]*$/.test(value) }
@@ -23,6 +23,12 @@ const fields: Record<EntityType, string[]> = {
   import_link: ['module_id','account_key','remote_course_id','remote_assignment_id','assignment_id','baseline'],
   import_ignored: ['module_id','account_key','remote_course_id','remote_assignment_id','baseline'],
 }
+const encoder = new TextEncoder()
+const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length
+const responseTooLarge = () => new ApiError(413, 'Sync entry exceeds response limit')
+const emptyPage = (cursor: number, acknowledged: string[]): SyncResponse => ({
+  cursor, changes: [], acknowledged, has_more: false, server_time: new Date().toISOString(),
+})
 const builtins = ['builtin.ai.assignment-import', 'builtin.assignment.recurring']
 const parents: Partial<Record<EntityType, [string, EntityType][]>> = {
   course: [['semester_id','semester']], assignment: [['course_id','course']], link: [['assignment_id','assignment'],['file_id','file']],
@@ -39,7 +45,30 @@ export class SqlEntityStore implements EntityStore {
   read(type: EntityType,id: string) { const row = this.sql.exec('SELECT * FROM entities WHERE type=? AND id=?',type,id).toArray()[0]; return row ? this.decode(row) : undefined }
   snapshot(): CloudSnapshot { return { cursor:this.cursor(), entities:this.sql.exec('SELECT * FROM entities ORDER BY seq').toArray().map(row=>this.decode(row)),server_time:new Date().toISOString() } }
   cursor() { return this.sql.exec('SELECT COALESCE(MAX(seq),0) AS seq FROM changes').one().seq as number }
-  changes(cursor:number,limit:number) { return this.sql.exec('SELECT * FROM changes WHERE seq>? ORDER BY seq LIMIT ?',cursor,limit).toArray().map(row=>this.decode(row)) }
+  syncPage(cursor: number, limit: number, acknowledged: string[]): SyncResponse {
+    const latest = this.cursor()
+    const page = emptyPage(cursor, acknowledged)
+    const envelopeBytes = jsonBytes(page) - String(cursor).length
+    const acknowledgmentBytes = jsonBytes(acknowledged) - 2
+    let changeBytes = 0
+    for (const row of this.sql.exec('SELECT * FROM changes WHERE seq>? ORDER BY seq LIMIT ?', cursor, limit)) {
+      const change = this.decode(row)
+      const hasMore = change.seq < latest
+      const rowBytes = jsonBytes(change)
+      // `true` uses one byte less than `false`. Each additional row needs a comma.
+      const candidateBytes = envelopeBytes + String(change.seq).length - Number(hasMore) + changeBytes + rowBytes + Number(page.changes.length > 0)
+      if (candidateBytes > syncLimits.maxBodyBytes) {
+        if (!page.changes.length && candidateBytes - acknowledgmentBytes > syncLimits.maxBodyBytes) throw responseTooLarge()
+        // A push may return acknowledgments alone. The same cursor then resumes the pull.
+        break
+      }
+      changeBytes += rowBytes + Number(page.changes.length > 0)
+      page.changes.push(change)
+      page.cursor = change.seq
+    }
+    page.has_more = page.cursor < latest
+    return page
+  }
   hasOperation(id:string){return this.sql.exec('SELECT id FROM operations WHERE id=?',id).toArray().length>0}
   commit(operationId: string, changes: SyncMutation[]) {
     if (typeof operationId !== 'string' || operationId.length<1 || operationId.length>200 || !Array.isArray(changes) || changes.length>20000) throw new ApiError(400,'Invalid operation')
@@ -50,6 +79,11 @@ export class SqlEntityStore implements EntityStore {
     })
   }
   private publish(type: EntityType,id: string,data: Record<string,unknown>|null) {
+    // A mutation can be small while the merged entity exceeds a whole response page.
+    const seq = Number.MAX_SAFE_INTEGER
+    const page = emptyPage(seq, [])
+    page.changes.push({ entity_type: type, entity_id: id, data, seq })
+    if (jsonBytes(page) > syncLimits.maxBodyBytes) throw new ApiError(413, 'Entity exceeds sync response limit')
     const encoded=data===null?null:JSON.stringify(data)
     this.sql.exec('INSERT INTO changes(type,id,data) VALUES(?,?,?)',type,id,encoded)
     this.sql.exec('INSERT INTO entities(type,id,data,seq) VALUES(?,?,?,?) ON CONFLICT(type,id) DO UPDATE SET data=excluded.data,seq=excluded.seq',type,id,encoded,this.cursor())
@@ -63,12 +97,21 @@ export class SqlEntityStore implements EntityStore {
     if (previous?.data===null) return // Explicit tombstones never resurrect through stale edits.
     const merged={...previous?.data,...data}
     if (type==='setting' && !['theme','naming_template'].includes(id)) throw new ApiError(400,'Private setting')
-    if (type==='ai_setting' && !['assignment_provider_id','material_provider_id'].includes(id)) throw new ApiError(400,'Private AI setting')
+    if (type==='ai_setting' && !['assignment_provider_id','material_provider_id','assignment_fallback_provider_ids'].includes(id)) throw new ApiError(400,'Private AI setting')
+    if (type === 'ai_setting' && id === 'assignment_fallback_provider_ids') {
+      let order: unknown
+      try { order = typeof merged.value === 'string' && merged.value.length <= 1024 ? JSON.parse(merged.value) : null }
+      catch { throw new ApiError(400, 'Invalid AI fallback order') }
+      if (!Array.isArray(order) || order.length > 4 || new Set(order).size !== order.length ||
+          order.some(value => typeof value !== 'string' || !/^[\w.:@-]{1,200}$/.test(value))) {
+        throw new ApiError(400, 'Invalid AI fallback order')
+      }
+    }
     if ((type==='module_state' && !builtins.includes(id)) || (type==='module_file_link' && !builtins.includes(String(merged.module_id)))) throw new ApiError(400,'Unsupported module')
+    if (oversizedSyncTextField(data)) throw new ApiError(400, 'Value too long')
     for (const [key,value] of Object.entries(data)) {
       if (key==='custom_fields') { if (!value || typeof value!=='object' || Array.isArray(value) || Object.keys(value).length>40 || Object.entries(value).some(([k,v])=>!k.trim() || new TextEncoder().encode(k).length>80 || typeof v!=='string' || new TextEncoder().encode(v).length>4000)) throw new ApiError(400,'Invalid custom fields') }
       else if (value!==null && !['string','number','boolean'].includes(typeof value)) throw new ApiError(400,'Invalid value')
-      else if (typeof value==='string' && value.length>100000) throw new ApiError(400,'Value too long')
     }
     const required=(key:string)=>{if(typeof merged[key]!=='string'||!String(merged[key]).trim())throw new ApiError(400,'Required field is empty')}
     if(type==='semester'||type==='course')required('name')

@@ -390,8 +390,12 @@ fn relink_file_impl(conn: &rusqlite::Connection, file_id: &str, path: &str) -> R
     let path = fs::canonicalize(input).map_err(|_| "新文件路径不存在".to_string())?;
     if !path.is_file() { return Err("请选择文件".into()); }
     let path = course_paths::stored(conn, &normal_path(&path))?;
+    update_relinked_file(conn, file_id, &old_path, &path)
+}
+
+pub(crate) fn update_relinked_file(conn: &rusqlite::Connection, file_id: &str, old_path: &str, path: &str) -> Result<(), String> {
     conn.execute("UPDATE file_assets SET path=?2 WHERE id=?1", params![file_id,path]).map_err(|e| e.to_string())?;
-    record_file_history(conn,file_id,"","","relocated",&path,&format!("原路径：{old_path}"))?;
+    record_file_history(conn,file_id,"","","relocated",path,&format!("原路径：{old_path}"))?;
     Ok(())
 }
 
@@ -404,13 +408,15 @@ fn course_root(conn: &rusqlite::Connection, course_id: &str) -> Result<PathBuf, 
 }
 
 #[tauri::command]
-pub fn browse_directory(state: State<'_, AppState>, course_id: String, relative_path: String) -> Result<Vec<DirectoryEntry>, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    browse_course_directory(&conn, &course_id, &relative_path)
+pub async fn browse_directory(state: State<'_, AppState>, course_id: String, relative_path: String) -> Result<Vec<DirectoryEntry>, String> {
+    let root = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        course_root(&conn, &course_id)?
+    };
+    tauri::async_runtime::spawn_blocking(move || browse_course_directory(&root, &relative_path)).await.map_err(|_| "读取课程目录的任务意外退出")?
 }
 
-fn browse_course_directory(conn: &rusqlite::Connection, course_id: &str, relative: &str) -> Result<Vec<DirectoryEntry>, String> {
-    let root = course_root(conn, course_id)?;
+fn browse_course_directory(root: &Path, relative: &str) -> Result<Vec<DirectoryEntry>, String> {
     let base = fs::canonicalize(&root).map_err(|_| "课程文件夹不存在或无法访问")?;
     let lookup = |relative: &Path| {
         if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
@@ -442,23 +448,28 @@ fn browse_course_directory(conn: &rusqlite::Connection, course_id: &str, relativ
 }
 
 #[tauri::command]
-pub fn search_course_files(state: State<'_, AppState>, course_id: String, query: String) -> Result<Vec<DirectoryEntry>, String> {
+pub async fn search_course_files(state: State<'_, AppState>, course_id: String, query: String) -> Result<Vec<DirectoryEntry>, String> {
     if query.trim().len() < 2 { return Ok(Vec::new()); }
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let root = course_root(&conn, &course_id)?;
-    let needle = query.to_lowercase();
+    let root = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        course_root(&conn, &course_id)?
+    };
+    tauri::async_runtime::spawn_blocking(move || search_files(root, &query.to_lowercase())).await.map_err(|_| "搜索课程文件的任务意外退出".to_owned())
+}
+
+fn search_files(root: PathBuf, needle: &str) -> Vec<DirectoryEntry> {
     let mut results = Vec::new();
     for entry in WalkDir::new(root).max_depth(12).into_iter().filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.') && e.file_name() != "node_modules") {
         let Ok(entry) = entry else { continue };
         if entry.file_type().is_file() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.to_lowercase().contains(&needle) {
+            if name.to_lowercase().contains(needle) {
                 results.push(DirectoryEntry { name, path:normal_path(entry.path()), is_dir:false });
                 if results.len() >= 100 { break; }
             }
         }
     }
-    Ok(results)
+    results
 }
 
 fn make_preview(conn: &rusqlite::Connection, link_id: &str, naming: &NamingInput) -> Result<RenamePreview, String> {
@@ -579,13 +590,13 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute("CREATE TABLE courses(id TEXT PRIMARY KEY,folder_path TEXT)", []).unwrap();
         conn.execute("INSERT INTO courses VALUES('c',?1)", [configured.to_str().unwrap()]).unwrap();
-        let items = browse_course_directory(&conn, "c", "").unwrap();
+        let items = browse_course_directory(&course_root(&conn, "c").unwrap(), "").unwrap();
         assert_eq!(items[0].path, normal_path(&configured.join("第一章")));
-        let items = browse_course_directory(&conn, "c", "第一章").unwrap();
+        let items = browse_course_directory(&course_root(&conn, "c").unwrap(), "第一章").unwrap();
         assert_eq!(items[0].path, normal_path(&configured.join("第一章/练习.pdf")));
         assert_eq!(registered_course_path(&conn, &items[0].path, Some("c")).unwrap(), "course://c/第一章/练习.pdf");
-        assert!(browse_course_directory(&conn, "c", "../actual").is_err());
-        assert!(browse_course_directory(&conn, "c", "escape").is_err());
+        assert!(browse_course_directory(&course_root(&conn, "c").unwrap(), "../actual").is_err());
+        assert!(browse_course_directory(&course_root(&conn, "c").unwrap(), "escape").is_err());
         fs::remove_dir_all(temp).unwrap();
     }
 
