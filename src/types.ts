@@ -2,7 +2,15 @@ export type Status = 'todo' | 'doing' | 'done' | 'submitted'
 export type FileRole = 'prompt' | 'reference' | 'solution'
 export type Theme = 'light' | 'dark' | 'system'
 
-export interface Semester { id: string; name: string; source_root: string }
+export interface RestorePreview {
+  token: string
+  semesters: { name: string; archived: boolean; courses: number; assignments: number }[]
+  files: number
+  unresolved_files: number
+  live_assignments: number
+}
+
+export interface Semester { id: string; name: string; source_root: string; archived?: 0 | 1 }
 export interface Course { id: string; semester_id: string; name: string; code: string; folder_path: string }
 export interface Assignment {
   id: string

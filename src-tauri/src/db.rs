@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub modules_dir: PathBuf,
+    pub(crate) restore_preview: Mutex<Option<PreparedRestore>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,6 +15,8 @@ pub struct Semester {
     pub id: String,
     pub name: String,
     pub source_root: String,
+    #[serde(default)]
+    pub archived: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,7 +217,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<AppState, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     crate::course_paths::migrate(&tx)?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(AppState { db: Mutex::new(conn), modules_dir })
+    Ok(AppState { db: Mutex::new(conn), modules_dir, restore_preview: Mutex::new(None) })
 }
 
 pub fn prune_unused_files(conn: &Connection) -> Result<(), String> {
@@ -240,19 +243,21 @@ pub fn course_identifiers(conn: &Connection) -> Result<Vec<(String,String,String
 }
 
 #[tauri::command]
-pub async fn load_snapshot(app: tauri::AppHandle) -> Result<Snapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || read_snapshot(&app)).await.map_err(|_| "读取作业数据的任务意外退出")?
+pub async fn load_snapshot(app: tauri::AppHandle, check_files: Option<bool>) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = crate::initialize_app(&app)?;
+        read_snapshot(&state, check_files.unwrap_or(true))
+    }).await.map_err(|_| "读取作业数据的任务意外退出")?
 }
 
 static SNAPSHOT_READS: Mutex<()> = Mutex::new(());
 
-fn read_snapshot(app: &tauri::AppHandle) -> Result<Snapshot, String> {
-    let _snapshot = SNAPSHOT_READS.lock().map_err(|_| "无法读取作业快照")?;
-    let state = crate::initialize_app(app)?;
+fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String> {
+    let _file_checks = if check_files { Some(SNAPSHOT_READS.lock().map_err(|_| "无法读取文件状态")?) } else { None };
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     crate::modules::before_snapshot(&mut conn)?;
-    let semesters = conn.prepare("SELECT id,name,source_root FROM semesters ORDER BY name DESC").map_err(|e| e.to_string())?
-        .query_map([], |r| Ok(Semester { id: r.get(0)?, name: r.get(1)?, source_root: r.get(2)? })).map_err(|e| e.to_string())?
+    let semesters = conn.prepare("SELECT id,name,source_root,archived FROM semesters ORDER BY archived,name DESC,id").map_err(|e| e.to_string())?
+        .query_map([], |r| Ok(Semester { id: r.get(0)?, name: r.get(1)?, source_root: r.get(2)?, archived: r.get(3)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let courses = conn.prepare("SELECT id,semester_id,name,code,folder_path FROM courses ORDER BY name").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(Course { id:r.get(0)?, semester_id:r.get(1)?, name:r.get(2)?, code:r.get(3)?, folder_path:r.get(4)? })).map_err(|e| e.to_string())?
@@ -271,13 +276,21 @@ fn read_snapshot(app: &tauri::AppHandle) -> Result<Snapshot, String> {
     let mut files = conn.prepare("SELECT f.id,f.path,s.name,s.cloud_version IS NOT NULL,s.drive_id,s.drive_resource_key,coalesce(s.drive_unavailable,0),s.mime FROM file_assets f LEFT JOIN sync_files s ON s.id=f.id ORDER BY f.path").map_err(|e| e.to_string())?
         .query_map([], |r| { let path: String = r.get(1)?; Ok(FileAsset { id:r.get(0)?, missing: false, path, name:r.get(2)?, cloud_available:r.get(3)?, drive_id:r.get(4)?, drive_resource_key:r.get(5)?, drive_unavailable:r.get(6)?, mime:r.get(7)? }) }).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
+    let course_roots: HashMap<_, _> = courses.iter().map(|course| (course.id.as_str(), &course.folder_path)).collect();
+    let resolve = |path: &str| crate::course_paths::resolve_reference(path, |id| {
+        course_roots.get(id).map(|root| (*root).clone()).ok_or("文件所属课程不存在".into())
+    });
     let local_paths: HashMap<_, _> = files.iter_mut().filter_map(|file| {
         let stored = file.path.clone();
-        match crate::course_paths::resolve(&conn, &stored) {
-            Ok(path) => { file.path = path; }
-            Err(_) => { file.missing = true; return None; }
+        match resolve(&stored) {
+            Ok((path, root)) => {
+                file.path = path;
+                if file.path.starts_with("cloud://") { file.missing = true; }
+                (check_files && !file.path.starts_with("gdrive:") && !file.missing)
+                    .then(|| (file.id.clone(), (stored, root)))
+            }
+            Err(_) => { file.missing = true; None }
         }
-        (!file.path.starts_with("gdrive:")).then(|| (file.id.clone(), stored))
     }).collect();
     let links = conn.prepare("SELECT id,assignment_id,file_id,role,page,chapter,problem,note FROM assignment_files").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(FileLink { id:r.get(0)?,assignment_id:r.get(1)?,file_id:r.get(2)?,role:r.get(3)?,page:r.get(4)?,chapter:r.get(5)?,problem:r.get(6)?,note:r.get(7)? })).map_err(|e| e.to_string())?
@@ -292,8 +305,8 @@ fn read_snapshot(app: &tauri::AppHandle) -> Result<Snapshot, String> {
         .query_map([], |r| Ok(RenameEvent { id:r.get(0)?,file_id:r.get(1)?,old_path:r.get(2)?,new_path:r.get(3)?,changed_at:r.get(4)?,undone_at:r.get(5)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     for rename in &mut renames {
-        rename.old_path = crate::course_paths::resolve(&conn, &rename.old_path).unwrap_or_else(|_| rename.old_path.clone());
-        rename.new_path = crate::course_paths::resolve(&conn, &rename.new_path).unwrap_or_else(|_| rename.new_path.clone());
+        rename.old_path = resolve(&rename.old_path).map(|(path, _)| path).unwrap_or_else(|_| rename.old_path.clone());
+        rename.new_path = resolve(&rename.new_path).map(|(path, _)| path).unwrap_or_else(|_| rename.new_path.clone());
     }
     let mut recent_values: HashMap<String,Vec<String>> = HashMap::new();
     {
@@ -308,15 +321,19 @@ fn read_snapshot(app: &tauri::AppHandle) -> Result<Snapshot, String> {
 
     // A slow disk or a disconnected network mount must not hold up unrelated writes.
     let observed_files: Vec<_> = files.iter_mut().filter_map(|file| {
-        let stored = local_paths.get(&file.id)?;
+        let (stored, root) = local_paths.get(&file.id)?;
+        if !crate::course_paths::resolved_within_root(root.as_deref(), &file.path) {
+            file.missing = true;
+            return None;
+        }
         let metadata = std::fs::metadata(&file.path).ok().filter(|metadata| metadata.is_file());
         file.missing = metadata.is_none();
         let metadata = metadata?;
         let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-        Some((file.id.clone(), file.path.clone(), stored, (metadata.len() as i64, modified.as_millis() as i64)))
+        Some((file.id.clone(), file.path.clone(), stored, root, (metadata.len() as i64, modified.as_millis() as i64)))
     }).collect();
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    for (file_id, resolved, stored, current) in observed_files {
+    for (file_id, resolved, stored, root, current) in observed_files {
         let previous = conn.query_row("SELECT file_size,modified_at_ms FROM file_history WHERE file_id=?1 AND file_size IS NOT NULL AND modified_at_ms IS NOT NULL ORDER BY occurred_at DESC,rowid DESC LIMIT 1",
             [&file_id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional().map_err(|e| e.to_string())?;
         let (event, detail) = match previous {
@@ -325,7 +342,10 @@ fn read_snapshot(app: &tauri::AppHandle) -> Result<Snapshot, String> {
             _ => continue,
         };
         let stored_now = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [&file_id], |r| r.get::<_,String>(0)).optional().map_err(|e| e.to_string())?;
-        if stored_now.as_ref() != Some(stored) || crate::course_paths::resolve(&conn, stored).as_ref() != Ok(&resolved) { continue; }
+        let current_path = crate::course_paths::resolve_reference(stored, |id| {
+            conn.query_row("SELECT folder_path FROM courses WHERE id=?1", [id], |row| row.get(0)).map_err(|error| error.to_string())
+        });
+        if stored_now.as_ref() != Some(stored) || !current_path.is_ok_and(|(path, current_root)| path == resolved && &current_root == root) { continue; }
         conn.execute("INSERT INTO file_history(id,file_id,event_type,path,details,file_size,modified_at_ms,occurred_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![Uuid::new_v4().to_string(), file_id, event, resolved, detail, current.0, current.1, now()]).map_err(|e| e.to_string())?;
     }
@@ -339,7 +359,30 @@ fn create_history_indexes(conn: &Connection) -> Result<(), String> {
     conn.execute_batch("CREATE INDEX IF NOT EXISTS file_history_by_time ON file_history(occurred_at);
         CREATE INDEX IF NOT EXISTS file_history_by_file_signature ON file_history(file_id,occurred_at)
         WHERE file_size IS NOT NULL AND modified_at_ms IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS file_history_by_assignment ON file_history(assignment_id,file_id);
         CREATE INDEX IF NOT EXISTS recent_values_by_field_time ON recent_values(field,used_at DESC);").map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn assignment_file_history(state: State<'_, AppState>, assignment_id: String) -> Result<Vec<FileHistoryEvent>, String> {
+    let conn = state.db.lock().map_err(|error| error.to_string())?;
+    read_assignment_file_history(&conn, &assignment_id)
+}
+
+fn read_assignment_file_history(conn: &Connection, assignment_id: &str) -> Result<Vec<FileHistoryEvent>, String> {
+    let mut statement = conn.prepare(
+        "SELECT id,file_id,link_id,assignment_id,assignment_title,event_type,path,details,file_size,modified_at_ms,occurred_at
+         FROM file_history WHERE file_id IN (
+           SELECT file_id FROM assignment_files WHERE assignment_id=?1
+           UNION SELECT file_id FROM file_history WHERE assignment_id=?1)
+         ORDER BY occurred_at DESC,rowid DESC LIMIT 150",
+    ).map_err(|error| error.to_string())?;
+    let rows = statement.query_map([assignment_id], |row| Ok(FileHistoryEvent {
+        id: row.get(0)?, file_id: row.get(1)?, link_id: row.get(2)?, assignment_id: row.get(3)?,
+        assignment_title: row.get(4)?, event_type: row.get(5)?, path: row.get(6)?, details: row.get(7)?,
+        file_size: row.get(8)?, modified_at_ms: row.get(9)?, occurred_at: row.get(10)?,
+    })).map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
 }
 
 #[derive(Serialize)]
@@ -400,6 +443,14 @@ pub fn save_semester(state: State<'_, AppState>, mut payload: Semester) -> Resul
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     conn.execute("INSERT INTO semesters(id,name,source_root) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=excluded.name,source_root=excluded.source_root", params![payload.id,payload.name.trim(),payload.source_root.trim()]).map_err(|e| e.to_string())?;
     Ok(payload.id)
+}
+
+#[tauri::command]
+pub fn set_semester_archived(state: State<'_, AppState>, id: String, archived: bool) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let changed = conn.execute("UPDATE semesters SET archived=?2 WHERE id=?1", params![id, archived]).map_err(|e| e.to_string())?;
+    if changed == 0 { return Err("学期已不存在".into()); }
+    Ok(())
 }
 
 #[tauri::command]
@@ -472,6 +523,7 @@ pub fn save_assignment(state: State<'_, AppState>, mut payload: Assignment) -> R
     if payload.title.trim().is_empty() { return Err("作业标题不能为空".into()); }
     if !["todo","doing","done","submitted"].contains(&payload.status.as_str()) { return Err("无效的作业状态".into()); }
     if payload.custom_fields.len() > 40 || payload.custom_fields.iter().any(|(k,v)| k.trim().is_empty() || k.len() > 80 || v.len() > 4000) { return Err("自定义字段数量或长度超出限制".into()); }
+    crate::deadline::zone(payload.custom_fields.get(crate::deadline::ZONE_FIELD).map(String::as_str))?;
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let created = tx.query_row("SELECT created_at FROM assignments WHERE id=?1", [&payload.id], |r| r.get::<_,String>(0)).optional().map_err(|e| e.to_string())?.unwrap_or_else(now);
@@ -485,6 +537,21 @@ pub fn save_assignment(state: State<'_, AppState>, mut payload: Assignment) -> R
     crate::modules::assignment_saved(&tx, &payload.id)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(payload.id)
+}
+
+#[tauri::command]
+pub fn set_assignment_status(state: State<'_, AppState>, id: String, status: String) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    update_assignment_status(&mut conn, &id, &status)
+}
+
+fn update_assignment_status(conn: &mut Connection, id: &str, status: &str) -> Result<(), String> {
+    if !["todo", "doing", "done", "submitted"].contains(&status) { return Err("无效的作业状态".into()); }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let changed = tx.execute("UPDATE assignments SET status=?2,updated_at=?3 WHERE id=?1", params![id, status, now()]).map_err(|e| e.to_string())?;
+    if changed == 0 { return Err("作业已不存在".into()); }
+    crate::modules::assignment_saved(&tx, id)?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -579,12 +646,82 @@ fn backup_impl(conn: &Connection, path: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct RestorePreview {
+    token: String,
+    semesters: Vec<RestoreSemester>,
+    files: usize,
+    unresolved_files: usize,
+    live_assignments: i64,
+}
+
+#[derive(Serialize)]
+struct RestoreSemester {
+    name: String,
+    archived: bool,
+    courses: i64,
+    assignments: i64,
+}
+
+pub(crate) struct PreparedRestore {
+    stage: RestoreStage,
+    token: String,
+}
+
 #[tauri::command]
-pub fn restore_database(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
-    restore_impl(&mut conn, &path)?;
-    drop(conn);
-    crate::sync::after_restore(&state)
+pub async fn preview_database_restore(app: tauri::AppHandle, path: String) -> Result<RestorePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = crate::initialize_app(&app)?;
+        let prepared = stage_restore(&path)?;
+        let live_assignments = state.db.lock().map_err(|e| e.to_string())?
+            .query_row("SELECT count(*) FROM assignments", [], |row| row.get(0)).map_err(|e| e.to_string())?;
+        let report = describe_restore(&prepared, live_assignments)?;
+        *state.restore_preview.lock().map_err(|e| e.to_string())? = Some(prepared);
+        Ok(report)
+    }).await.map_err(|_| "读取备份的任务意外退出")?
+}
+
+#[tauri::command]
+pub fn cancel_database_restore(state: State<'_, AppState>, token: String) -> Result<(), String> {
+    let mut pending = state.restore_preview.lock().map_err(|e| e.to_string())?;
+    if pending.as_ref().is_some_and(|preview| preview.token == token) { pending.take(); }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn restore_database(app: tauri::AppHandle, token: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = crate::initialize_app(&app)?;
+        let mut pending = state.restore_preview.lock().map_err(|e| e.to_string())?;
+        let prepared = pending.as_ref().filter(|preview| preview.token == token).ok_or("恢复预览已失效，请重新选择备份")?;
+        let recovery = app.path().app_data_dir().map_err(|e| e.to_string())?.join("restore-points");
+        std::fs::create_dir_all(&recovery).map_err(|e| e.to_string())?;
+        let recovery = recovery.join(format!("before-restore-{}.db", Uuid::new_v4()));
+        let recovery = recovery.to_str().ok_or("恢复点路径无效")?;
+        let _file_checks = SNAPSHOT_READS.lock().map_err(|_| "无法暂停文件检查")?;
+        let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        let mut target = std::fs::OpenOptions::new();
+        target.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            target.mode(0o600);
+        }
+        target.open(recovery).map_err(|e| e.to_string())?;
+        if let Err(error) = backup_impl(&conn, recovery) {
+            let _ = std::fs::remove_file(recovery);
+            return Err(error);
+        }
+        apply_restore(&mut conn, prepared)?;
+        pending.take();
+        drop(conn);
+        drop(pending);
+        // The staged database already has sync disabled if credential cleanup fails.
+        if let Err(error) = crate::sync::after_restore(&state) {
+            return Ok(format!("数据库已恢复，本机同步已暂停；设备凭据清理失败：{error}。恢复点：{recovery}"));
+        }
+        Ok(format!("数据库已恢复。恢复点：{recovery}"))
+    }).await.map_err(|_| "恢复任务意外退出")?
 }
 
 fn validate_restore_schema(source: &Connection) -> Result<(), String> {
@@ -608,7 +745,7 @@ fn validate_restore_schema(source: &Connection) -> Result<(), String> {
 struct RestoreStage(PathBuf);
 impl Drop for RestoreStage { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); } }
 
-fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
+fn stage_restore(path: &str) -> Result<PreparedRestore, String> {
     let source = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
     let check: String = source.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     if check != "ok" { return Err("备份数据库完整性检查失败".into()); }
@@ -616,7 +753,13 @@ fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
     if !(1..=9).contains(&version) { return Err("备份数据库版本不兼容".into()); }
     validate_restore_schema(&source)?;
     let stage = RestoreStage(std::env::temp_dir().join(format!("homeworkbook-restore-{}",Uuid::new_v4())));
-    std::fs::create_dir(&stage.0).map_err(|e|e.to_string())?;
+    let mut directory = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.create(&stage.0).map_err(|e|e.to_string())?;
     let stage_path=stage.0.join("candidate.db");
     source.backup(MAIN_DB,&stage_path,None).map_err(|e|e.to_string())?;
     let staged=Connection::open(&stage_path).map_err(|e|e.to_string())?;
@@ -645,14 +788,145 @@ fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
     let bad_reference:bool=staged.prepare("PRAGMA foreign_key_check").map_err(|e|e.to_string())?.exists([]).map_err(|e|e.to_string())?;
     if bad_reference { return Err("备份含无效的数据关联；当前数据库未改变".into()); }
     staged.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").map_err(|e|e.to_string())?;
-    conn.restore(MAIN_DB,&stage_path,None::<fn(rusqlite::backup::Progress)>).map_err(|e|e.to_string())?;
+    drop(staged);
+    Ok(PreparedRestore { stage, token: Uuid::new_v4().to_string() })
+}
+
+fn describe_restore(prepared: &PreparedRestore, live_assignments: i64) -> Result<RestorePreview, String> {
+    let db = Connection::open_with_flags(prepared.stage.0.join("candidate.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
+    let mut query = db.prepare(
+        "SELECT s.name,s.archived,count(DISTINCT c.id),count(a.id) FROM semesters s
+         LEFT JOIN courses c ON c.semester_id=s.id LEFT JOIN assignments a ON a.course_id=c.id
+         GROUP BY s.id ORDER BY s.archived,s.name,s.id",
+    ).map_err(|e| e.to_string())?;
+    let semesters = query.query_map([], |row| Ok(RestoreSemester {
+        name: row.get(0)?, archived: row.get(1)?, courses: row.get(2)?, assignments: row.get(3)?,
+    })).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    let mut query = db.prepare("SELECT path FROM file_assets").map_err(|e| e.to_string())?;
+    let paths = query.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    let unresolved_files = paths.iter().filter(|path| {
+        !path.starts_with("gdrive:") && !path.starts_with("cloud://") &&
+            crate::course_paths::resolve(&db, path).map_or(true, |resolved| !std::path::Path::new(&resolved).is_file())
+    }).count();
+    Ok(RestorePreview { token: prepared.token.clone(), semesters, files: paths.len(), unresolved_files, live_assignments })
+}
+
+fn apply_restore(conn: &mut Connection, prepared: &PreparedRestore) -> Result<(), String> {
+    conn.restore(MAIN_DB,prepared.stage.0.join("candidate.db"),None::<fn(rusqlite::backup::Progress)>).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_size_limit=1048576; PRAGMA wal_autocheckpoint=100;").map_err(|e|e.to_string())?;
     Ok(())
 }
 
 #[cfg(test)]
+fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
+    let prepared = stage_restore(path)?;
+    apply_restore(conn, &prepared)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_only_write_does_not_overwrite_other_fields_or_resurrect_a_row() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        legacy_schema(&conn);
+        let directory = std::env::temp_dir().join(format!("homework-status-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let _cleanup = RestoreStage(directory.clone());
+        crate::modules::initialize(&conn, &directory).unwrap();
+        crate::sync::migrate(&conn).unwrap();
+        update_assignment_status(&mut conn, "a", "submitted").unwrap();
+        let result: (String, String) = conn.query_row("SELECT title,status FROM assignments WHERE id='a'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(result, ("Assignment".into(), "submitted".into()));
+        assert!(update_assignment_status(&mut conn, "removed", "doing").is_err());
+    }
+
+    #[test]
+    fn lazy_assignment_history_includes_unlinked_files_without_unrelated_events() {
+        let conn = Connection::open_in_memory().unwrap();
+        legacy_schema(&conn);
+        conn.execute_batch(
+            "INSERT INTO file_history(id,file_id,assignment_id,event_type,path,occurred_at) VALUES
+             ('removed','previous','a','unlinked','previous.pdf','2026-08-01T10:00:00'),
+             ('renamed','previous','','renamed','previous.pdf','2026-08-02T10:00:00'),
+             ('other','other','b','linked','other.pdf','2026-08-03T10:00:00');",
+        ).unwrap();
+        let items = read_assignment_file_history(&conn, "a").unwrap();
+        assert_eq!(items.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(), ["renamed", "removed"]);
+    }
+
+    #[test]
+    fn lightweight_snapshot_skips_file_checks_at_workspace_scale() {
+        use std::time::Instant;
+
+        let directory = std::env::temp_dir().join(format!("homework-snapshot-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let _cleanup = RestoreStage(directory.clone());
+        let conn = Connection::open_in_memory().unwrap();
+        legacy_schema(&conn);
+        crate::modules::initialize(&conn, &directory).unwrap();
+        crate::sync::migrate(&conn).unwrap();
+        conn.execute("UPDATE courses SET folder_path=?1 WHERE id='c'", [directory.to_str().unwrap()]).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+             INSERT INTO assignments(id,course_id,title,created_at,updated_at)
+             SELECT 'scale-a-' || i,'c','Task ' || i,'now','now' FROM n;
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+             INSERT INTO file_assets(id,path) SELECT 'scale-file-' || i,'course://c/missing-' || i || '.pdf' FROM n;",
+        ).unwrap();
+        std::fs::write(directory.join("local.pdf"), b"synthetic fixture").unwrap();
+        conn.execute("INSERT INTO file_assets(id,path) VALUES('local','course://c/local.pdf')", []).unwrap();
+        let state = AppState { db: Mutex::new(conn), modules_dir: directory.join("modules"), restore_preview: Mutex::new(None) };
+
+        let start = Instant::now();
+        let metadata = read_snapshot(&state, false).unwrap();
+        let metadata_ms = start.elapsed().as_millis();
+        assert_eq!(metadata.assignments.len(), 5001);
+        assert_eq!(metadata.files.len(), 1002);
+        assert!(metadata.file_history.iter().all(|event| event.file_id != "local"));
+
+        let start = Instant::now();
+        let checked = read_snapshot(&state, true).unwrap();
+        let check_ms = start.elapsed().as_millis();
+        assert!(checked.files.iter().filter(|file| file.id.starts_with("scale-file-")).all(|file| file.missing));
+        assert!(checked.file_history.iter().any(|event| event.file_id == "local" && event.event_type == "tracking_started"));
+
+        let start = Instant::now();
+        update_assignment_status(&mut state.db.lock().unwrap(), "scale-a-1", "done").unwrap();
+        let status_us = start.elapsed().as_micros();
+        let start = Instant::now();
+        assert!(crate::files::browse_course_directory(&directory, "").unwrap().iter().any(|entry| entry.name == "local.pdf"));
+        let browse_us = start.elapsed().as_micros();
+        eprintln!("5001 assignments, 1002 files: metadata {metadata_ms} ms, file check {check_ms} ms, status {status_us} μs, directory {browse_us} μs");
+    }
+
+    #[test]
+    fn restore_preview_holds_one_validated_generation_and_leaves_live_rows_intact() {
+        let directory = std::env::temp_dir().join(format!("homework-restore-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let _cleanup = RestoreStage(directory.clone());
+        let path = directory.join("source.db");
+        let source = Connection::open(&path).unwrap();
+        legacy_schema(&source);
+        crate::modules::initialize(&source, &directory).unwrap();
+        crate::import_sync::initialize(&source).unwrap();
+        crate::sync::migrate(&source).unwrap();
+        source.execute("UPDATE semesters SET archived=1", []).unwrap();
+        let prepared = stage_restore(path.to_str().unwrap()).unwrap();
+        source.execute("UPDATE semesters SET name='Changed after preview'", []).unwrap();
+        let report = describe_restore(&prepared, 2).unwrap();
+        assert_eq!(report.semesters[0].name, "Term");
+        assert!(report.semesters[0].archived);
+        assert_eq!(report.semesters[0].courses, 1);
+        assert_eq!(report.semesters[0].assignments, 1);
+        assert_eq!(report.live_assignments, 2);
+        let mut live = Connection::open_in_memory().unwrap();
+        apply_restore(&mut live, &prepared).unwrap();
+        let name: String = live.query_row("SELECT name FROM semesters WHERE id='s'", [], |row| row.get(0)).unwrap();
+        assert_eq!(name, "Term");
+    }
+
     #[test]
     fn file_history_page_is_scoped_and_resumes_at_same_timestamp() {
         let conn = Connection::open_in_memory().unwrap();

@@ -59,11 +59,10 @@ export function buildAssignmentSearchIndex(snapshot: Pick<Snapshot, 'files' | 'l
   const names = new Map(snapshot.files.map(file => [file.id, fileName(file)]))
   const index = new Map<string, string[]>()
   for (const link of snapshot.links) {
-    const name = names.get(link.file_id)
-    if (!name) continue
+    const values = [names.get(link.file_id), link.page, link.chapter, link.problem].filter((value): value is string => !!value)
     const previous = index.get(link.assignment_id)
-    if (previous) { if (!previous.includes(name)) previous.push(name) }
-    else index.set(link.assignment_id, [name])
+    if (previous) previous.push(...values.filter(value => !previous.includes(value)))
+    else if (values.length) index.set(link.assignment_id, values)
   }
   return index
 }
@@ -79,6 +78,8 @@ export function matchAssignment(assignment: Assignment, course: string, semester
     { label: '作业说明', value: assignment.description },
     { label: '课程', value: course },
     { label: '学期', value: semester },
+    { label: '提交位置', value: assignment.submission_label || '' },
+    { label: '提交链接', value: assignment.submission_url || '' },
     ...names.map(name => ({ label: `附件 · ${name}`, value: name })),
   ].map(field => ({ ...field, value: normalize(field.value) }))
   const labels = new Set<string>()

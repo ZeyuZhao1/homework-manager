@@ -13,6 +13,7 @@ Desktop clients check `capabilities.course_paths` in `GET /api/health`. Older se
 ## Privacy and behavior
 
 - No private domain, account ID, resource ID, deployment resource name, route, OAuth identity or credential belongs in the repository or a public desktop bundle. Production configuration lives outside the checkout. Public examples contain synthetic values only.
+- Semester archive is an optional field on semester entities. The desktop filters that field for older Workers and reconciles the local flag against the shadow when support becomes available. Archived semesters pause recurring generation.
 - Attachments synchronize names and association metadata by default. Each content upload requires explicit confirmation. A later local file change never automatically uploads a replacement.
 - Local paths, course roots, filesystem signatures, native rename/undo state and module executables stay on their device. Replaying a remote change never renames, moves, deletes or uploads local files.
 - The last server-received modification wins per modified field. Server sequence numbers determine order; replaying the same operation ID does not create a later modification. A tombstone cannot be implicitly restored by a stale edit.

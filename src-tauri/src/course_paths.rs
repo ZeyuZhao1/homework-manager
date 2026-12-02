@@ -57,14 +57,27 @@ pub(crate) fn stored(conn: &Connection, path: &str) -> Result<String, String> {
 }
 
 pub(crate) fn resolve(conn: &Connection, path: &str) -> Result<String, String> {
-    let Some(reference) = path.strip_prefix(PREFIX) else { return Ok(path.into()); };
+    let (resolved, root) = resolve_reference(path, |id| {
+        conn.query_row("SELECT folder_path FROM courses WHERE id=?1", [id], |r| r.get(0))
+            .map_err(|_| "文件所属课程不存在".into())
+    })?;
+    if let Some(root) = root { check_containment(Path::new(&root), Path::new(&resolved))?; }
+    Ok(resolved)
+}
+
+pub(crate) fn resolve_reference(path: &str, root_for: impl FnOnce(&str) -> Result<String, String>) -> Result<(String, Option<String>), String> {
+    let Some(reference) = path.strip_prefix(PREFIX) else { return Ok((path.into(), None)); };
     validate_reference(path)?;
     let (id, relative) = reference.split_once('/').ok_or("课程相对路径无效")?;
-    let root: String = conn.query_row("SELECT folder_path FROM courses WHERE id=?1", [id], |r| r.get(0)).map_err(|_| "文件所属课程不存在")?;
+    let root = root_for(id)?;
     if root.is_empty() || !Path::new(&root).is_absolute() { return Err("请设置本机的课程文件夹".into()); }
     let result = join_reference(Path::new(&root), relative)?;
-    check_containment(Path::new(&root), &result)?;
-    Ok(crate::files::normal_path(&result))
+    Ok((crate::files::normal_path(&result), Some(root)))
+}
+
+/// This check can touch a disconnected mount. Callers should run it outside the database lock.
+pub(crate) fn resolved_within_root(root: Option<&str>, path: &str) -> bool {
+    root.is_none_or(|root| check_containment(Path::new(root), Path::new(path)).is_ok())
 }
 
 fn join_reference(root: &Path, relative: &str) -> Result<PathBuf, String> {

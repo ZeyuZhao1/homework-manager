@@ -10,6 +10,8 @@ Google Drive 关联仅保存元数据和外部链接，不作为 AI 识别附件
 
 外部模块协议和 `assignment.extract` 公共契约见项目根目录 [MODULES.md](../../MODULES.md)。本文只介绍这个内置实现。
 
+AI 识别相对日期时默认使用 `Asia/Shanghai`。确认创建后，可在作业编辑器调整截止时区。
+
 ## 1. 目录结构
 
 ```text

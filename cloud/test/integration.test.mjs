@@ -18,7 +18,7 @@ before(async()=>{
 })
 after(async()=>{process?.kill('SIGTERM');if(process)await new Promise(resolve=>process.once('exit',resolve));await rm(temp,{recursive:true,force:true})})
 test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades, uploads and revocation',async()=>{
- assert.deepEqual((await (await api('/api/health',{auth:null})).json()).capabilities,{course_paths:true,ai_provider_fallback:true,ai_desktop_proxy:true})
+ assert.deepEqual((await (await api('/api/health',{auth:null})).json()).capabilities,{course_paths:true,semester_archive:true,ai_provider_fallback:true,ai_desktop_proxy:true})
  assert.equal((await api('/api/snapshot',{auth:null})).status,401)
  const publicProviders=await(await api('/api/recovery/providers',{auth:null})).json();assert.deepEqual(publicProviders,{providers:[{id:'github',enabled:false},{id:'google',enabled:false}]})
  assert.equal((await api('/api/recovery/github',{auth:null,method:'DELETE'})).status,401)
@@ -33,6 +33,15 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  r=await api('/api/pair/poll',{auth:null,method:'POST',body:pair});assert.equal((await r.json()).state,'expired')
  let result=await sync([op('create-sem','semester','s',{name:'First'}),op('create-course','course','c',{semester_id:'s',name:'Course',code:'X'}),op('create-assignment','assignment','a',{course_id:'c',title:'A',status:'todo'})]);assert.equal(result.status,200)
  let cursor=result.data.cursor
+ assert.equal((await sync([op('bad-archive','semester','s',{archived:7})],cursor)).status,400)
+ result=await sync([op('archive-sem','semester','s',{archived:1})],cursor)
+ assert.equal(result.status,200,JSON.stringify(result.data))
+ const archivedSnapshot=await(await api('/api/snapshot')).json()
+ assert.equal(archivedSnapshot.entities.find(row=>row.entity_type==='semester'&&row.entity_id==='s').data.archived,1)
+ assert.equal(archivedSnapshot.entities.find(row=>row.entity_type==='assignment'&&row.entity_id==='a').data.title,'A')
+ result=await sync([op('unarchive-sem','semester','s',{archived:0})],result.data.cursor)
+ assert.equal(result.status,200)
+ cursor=result.data.cursor
  const compatibleBatch=await sync([{operation_id:'legacy-path-only',changes:[]}],cursor)
  assert.equal(compatibleBatch.status,200)
  assert.deepEqual(compatibleBatch.data.acknowledged,['legacy-path-only'])

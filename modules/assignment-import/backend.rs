@@ -689,7 +689,7 @@ fn import_prompts(directory: &Path, courses: &str, content: &str) -> Result<(Str
     let system = prompt_file(directory,"assignment_system.txt")?;
     let template = prompt_file(directory,"assignment_user.txt")?;
     if !template.contains("{content}") { return Err("assignment_user.txt 必须包含 {content} 占位符".into()); }
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today = crate::deadline::wall_now(None)?.chars().take(10).collect::<String>();
     let placeholders = [("{date}", today.as_str()), ("{courses}", courses), ("{content}", content)];
     let mut remainder = template.as_str();
     let mut user = String::new();

@@ -69,6 +69,7 @@ struct ScheduledAssignment {
     status: String,
     start: Option<String>,
     due: Option<String>,
+    due_zone: Option<String>,
 }
 
 fn timestamp(raw: &str) -> Option<i64> {
@@ -114,7 +115,7 @@ fn build_reminders(
             continue;
         }
         let start = item.start.as_deref().and_then(timestamp);
-        let due = item.due.as_deref().and_then(timestamp);
+        let due = item.due.as_deref().and_then(|value| crate::deadline::timestamp(value, item.due_zone.as_deref()));
         let start_reminder =
             start.filter(|_| settings.on_start && matches!(item.status.as_str(), "todo" | "doing"));
         let due_reminder = due
@@ -147,19 +148,22 @@ fn pending_records(
     let conn = state.db.lock().map_err(|_| "无法读取本机作业数据")?;
     let mut query = conn
         .prepare(
-            "SELECT a.id,a.title,a.status,p.field_value,a.due_at FROM assignments a
+            "SELECT a.id,a.title,a.status,p.field_value,a.due_at,z.field_value FROM assignments a
+        JOIN courses c ON c.id=a.course_id JOIN semesters s ON s.id=c.semester_id
+        LEFT JOIN assignment_custom_fields z ON z.assignment_id=a.id AND z.field_key=?2
         LEFT JOIN assignment_custom_fields p ON p.assignment_id=a.id AND p.field_key=?1
-        WHERE a.status <> 'submitted' AND (a.due_at IS NOT NULL OR p.field_value IS NOT NULL)",
+        WHERE s.archived=0 AND a.status <> 'submitted' AND (a.due_at IS NOT NULL OR p.field_value IS NOT NULL)",
         )
         .map_err(|_| "无法读取作业提醒时间")?;
     let records = query
-        .query_map([PLANNED_START_FIELD], |row| {
+        .query_map([PLANNED_START_FIELD, crate::deadline::ZONE_FIELD], |row| {
             Ok(ScheduledAssignment {
                 id: row.get(0)?,
                 title: row.get(1)?,
                 status: row.get(2)?,
                 start: row.get(3)?,
                 due: row.get(4)?,
+                due_zone: row.get(5)?,
             })
         })
         .map_err(|_| "无法读取作业提醒时间")?
@@ -408,6 +412,7 @@ mod tests {
             status: status.into(),
             start: Some(date.into()),
             due: Some("2040-06-03T08:00:00Z".into()),
+            due_zone: None,
         };
         let initial = build_reminders([record("todo", "2040-06-01T06:00:00Z")], &settings, 0);
         let moved = build_reminders([record("doing", "2040-06-01T07:00:00Z")], &settings, 0);

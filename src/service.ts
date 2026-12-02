@@ -79,7 +79,13 @@ const localService = {
   async openSystemPrint(fileId: string): Promise<void> { if (!desktop) throw new Error('浏览器预览无法执行系统打印，请使用桌面应用'); const { printSystemFile } = await import('./systemPrint'); return printSystemFile(fileId) },
   async readSystemPrintDocument(fileId: string): Promise<ArrayBuffer> { if (!desktop) throw new Error('浏览器预览无法读取打印文件'); return invoke<ArrayBuffer>('read_system_print_document', { fileId }) },
   async showSystemPrintDialog(): Promise<void> { if (!desktop) throw new Error('浏览器预览无法打开系统打印对话框'); return invoke<void>('show_system_print_dialog') },
-  async snapshot(): Promise<Snapshot> { return desktop ? invoke<Snapshot>('load_snapshot') : clone() },
+  async snapshot(checkFiles = true): Promise<Snapshot> { return desktop ? invoke<Snapshot>('load_snapshot', { checkFiles }) : clone() },
+  async assignmentFileHistory(assignmentId: string): Promise<FileHistoryEvent[]> {
+    if (desktop) return invoke<FileHistoryEvent[]>('assignment_file_history', { assignmentId })
+    const ids = new Set(previewState.links.filter(link => link.assignment_id === assignmentId).map(link => link.file_id))
+    for (const event of previewState.file_history) if (event.assignment_id === assignmentId) ids.add(event.file_id)
+    return previewState.file_history.filter(event => ids.has(event.file_id)).slice(0, 150)
+  },
   async fileHistoryPage(fileId: string, before: string | null): Promise<FileHistoryPage> {
     if (desktop) return invoke<FileHistoryPage>('file_history_page', { fileId, before })
     const history = clone().file_history.filter(event => event.file_id === fileId)
@@ -90,6 +96,11 @@ const localService = {
   async saveSemester(payload: Semester) {
     if (desktop) return invoke<string>('save_semester', { payload })
     const id = payload.id || newId(); previewState.semesters = [...previewState.semesters.filter(x => x.id !== id), { ...payload, id }]; persist(); return id
+  },
+  async setSemesterArchived(id: string, archived: boolean) {
+    if (desktop) return invoke<void>('set_semester_archived', { id, archived })
+    previewState.semesters = previewState.semesters.map(item => item.id === id ? { ...item, archived: archived ? 1 : 0 } : item)
+    persist()
   },
   async deleteSemester(id: string) {
     if (desktop) return invoke<void>('delete_semester', { id })
@@ -108,6 +119,13 @@ const localService = {
   async saveCourse(payload: Course) {
     if (desktop) return invoke<string>('save_course', { payload })
     const id = payload.id || newId(); previewState.courses = [...previewState.courses.filter(x => x.id !== id), { ...payload, id }]; persist(); return id
+  },
+  async setAssignmentStatus(id: string, status: Assignment['status']) {
+    if (desktop) return invoke<void>('set_assignment_status', { id, status })
+    const assignment = previewState.assignments.find(item => item.id === id)
+    if (!assignment) throw new Error('作业已不存在')
+    assignment.status = status
+    persist()
   },
   async saveAssignment(payload: Assignment) {
     if (desktop) return invoke<string>('save_assignment', { payload })
@@ -258,7 +276,15 @@ const localService = {
   async pickBackupSave(): Promise<string | null> { if (!desktop) return null; return save({ defaultPath: 'homework-backup.db', filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }) },
   async pickBackupOpen(): Promise<string | null> { if (!desktop) return null; const picked = await open({ multiple: false, filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }); return typeof picked === 'string' ? picked : null },
   async backup(path: string) { if (desktop) return invoke<void>('backup_database', { path }) },
-  async restore(path: string) { if (desktop) return invoke<void>('restore_database', { path }) },
+  async previewRestore(path: string) {
+    if (!desktop) throw new Error('数据库恢复需要桌面应用')
+    return invoke<import('./types').RestorePreview>('preview_database_restore', { path })
+  },
+  async cancelRestore(token: string) { if (desktop) await invoke<void>('cancel_database_restore', { token }) },
+  async restore(token: string) {
+    if (!desktop) throw new Error('数据库恢复需要桌面应用')
+    return invoke<string>('restore_database', { token })
+  },
   async compactDatabase() { if (desktop) return invoke<void>('compact_database') },
   async openFile(fileId: string, linkId?: string): Promise<OpenFileResult> { if (desktop) return invoke<OpenFileResult>('open_file', { fileId, linkId:linkId || null }); return { used_module:false, location_applied:false, warning:null } },
   async openFileDirectory(fileId: string): Promise<void> { if (!desktop) throw new Error('请在桌面应用中打开所在文件夹'); return invoke<void>('open_file_directory', { fileId }) },

@@ -1,3 +1,4 @@
+import { DateTimeField } from '../../../src/DateTimeField'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ClipboardEvent } from 'react'
 import { ArrowLeft, Check, ChevronDown, File, Settings2, Sparkles, Trash2, Upload, X } from 'lucide-react'
@@ -205,7 +206,7 @@ export function AiDrawer({ courses, onClose, onSaved }: { courses: Course[]; onC
             <fieldset className="import-draft-fields" aria-label={`作业 ${index + 1}`} disabled={reviewLocked}><div className="import-draft-actions"><strong>作业 {index + 1}</strong><button className="button button-quiet danger-hover" onClick={() => setDrafts(current => current.filter((_, i) => i !== index))}><Trash2 size={16} />移除</button></div>
               <label className="form-field">课程<select value={draft.course_id} onChange={e => update(index, { course_id: e.target.value })}><option value="">请选择课程</option>{courses.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label>
               <label className="form-field">作业标题<input value={draft.title} onChange={e => update(index, { title: e.target.value })} /></label>
-              <label className="form-field">截止时间 <small>可留空</small><input type="datetime-local" value={draft.due_at?.slice(0, 16) || ''} onChange={e => update(index, { due_at: e.target.value ? `${e.target.value}:00` : null })} /></label>
+              <DateTimeField label="截止时间" value={draft.due_at} onChange={value => update(index, { due_at: value ? `${value}:00` : null })} />
               <label className="form-field">提交位置<input value={draft.submission_label} onChange={e => update(index, { submission_label: e.target.value })} /></label>
               <label className="form-field">提交链接<input value={draft.submission_url} onChange={e => update(index, { submission_url: e.target.value })} /></label>
               <label className="form-field">提交备注<textarea rows={2} value={draft.submission_notes} onChange={e => update(index, { submission_notes: e.target.value })} /></label>

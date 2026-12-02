@@ -403,7 +403,6 @@ fn course_root(conn: &rusqlite::Connection, course_id: &str) -> Result<PathBuf, 
     let root: String = conn.query_row("SELECT folder_path FROM courses WHERE id=?1", [course_id], |r| r.get(0)).map_err(|e| e.to_string())?;
     let root = PathBuf::from(root);
     if !root.is_absolute() { return Err("请设置本机的课程文件夹".into()); }
-    if !root.is_dir() { return Err("课程文件夹不存在或无法访问".into()); }
     Ok(root)
 }
 
@@ -416,7 +415,7 @@ pub async fn browse_directory(state: State<'_, AppState>, course_id: String, rel
     tauri::async_runtime::spawn_blocking(move || browse_course_directory(&root, &relative_path)).await.map_err(|_| "读取课程目录的任务意外退出")?
 }
 
-fn browse_course_directory(root: &Path, relative: &str) -> Result<Vec<DirectoryEntry>, String> {
+pub(crate) fn browse_course_directory(root: &Path, relative: &str) -> Result<Vec<DirectoryEntry>, String> {
     let base = fs::canonicalize(&root).map_err(|_| "课程文件夹不存在或无法访问")?;
     let lookup = |relative: &Path| {
         if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
@@ -454,7 +453,10 @@ pub async fn search_course_files(state: State<'_, AppState>, course_id: String, 
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         course_root(&conn, &course_id)?
     };
-    tauri::async_runtime::spawn_blocking(move || search_files(root, &query.to_lowercase())).await.map_err(|_| "搜索课程文件的任务意外退出".to_owned())
+    tauri::async_runtime::spawn_blocking(move || {
+        if !root.is_dir() { return Err("课程文件夹不存在或无法访问".to_owned()); }
+        Ok(search_files(root, &query.to_lowercase()))
+    }).await.map_err(|_| "搜索课程文件的任务意外退出".to_owned())?
 }
 
 fn search_files(root: PathBuf, needle: &str) -> Vec<DirectoryEntry> {

@@ -239,3 +239,6 @@
     max-width: 270px;
   }
 }
+
+.workspace-settings .semester-settings-heading { flex-wrap: wrap; }
+.workspace-settings .semester-settings-heading > div { flex-basis: 120px; }

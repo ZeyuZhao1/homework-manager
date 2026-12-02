@@ -161,7 +161,7 @@ erDiagram
 
 - 新实体使用 UUID v4；更新操作保留调用方传入的 ID；
 - 核心时间字符串使用本机本地时间 `YYYY-MM-DDTHH:mm:ss`；
-- 作业 DDL 也使用无时区本地时间，前端按本地时间理解；
+- 作业截止时间保存墙钟值，默认解释为 `Asia/Shanghai`。自定义字段 `homeworkbook.deadline_timezone` 可记录显式 IANA 时区，周期生成沿用规则时区。显式带偏移的旧截止时间保留原时刻。
 - 文件修改时间以 Unix epoch 毫秒保存，只用于变更和撤回安全检查。
 
 ### 3.3 删除语义

@@ -79,3 +79,16 @@ test('sequence numbering may exceed the occurrence count cap and weekly horizon 
  const values=candidateDates(series({...timed,start_at:'2026-01-01T09:00:00',frequency:'week',every:365,weekdays:[4]},{max_occurrences:5000}),[])
  assert.equal(values.length,14)
 })
+
+test('archived semester pauses periodic generation while retaining the plan', () => {
+ const store=setup({...timed,timezone:'America/New_York'})
+ store.add('semester','term',{name:'Term',archived:1})
+ store.add('course','c',{name:'Course',semester_id:'term'})
+ runRecurrence(store,now)
+ assert.equal(store.rows('assignment').length,0)
+ assert.equal(store.rows('recurring_series').length,1)
+ store.add('semester','term',{name:'Term',archived:0})
+ runRecurrence(store,now)
+ assert.equal(store.rows('assignment').length,3)
+ assert.equal(store.rows('assignment')[0].custom_fields['homeworkbook.deadline_timezone'],'America/New_York')
+})

@@ -1,3 +1,4 @@
+import { deadlineZone } from './deadline'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, ListTodo } from 'lucide-react'
 import { statusLabels } from './types'
@@ -69,7 +70,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
         {visible.length ? <div className="overview-queue-list">{visible.slice(0, visibleCount).map(({ assignment, course, series, overdue }) =>
           <button type="button" className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={() => onOpenAssignment(assignment.id)}>
             <span className="overview-queue-main"><strong>{assignment.title}</strong><span className="overview-queue-meta">{course}{series ? ` · ${series}` : ''}</span></span>
-            <span className="overview-queue-aside"><span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>{formatActionDeadline(assignment.due_at, now)}</span><span className={`overview-queue-status ${overdue ? 'is-overdue' : `is-${assignment.status}`}`}>{overdue ? '已逾期' : statusLabels[assignment.status]}</span></span>
+            <span className="overview-queue-aside"><span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>{formatActionDeadline(assignment.due_at, now, deadlineZone(assignment))}</span><span className={`overview-queue-status is-${assignment.status}`}>{statusLabels[assignment.status]}</span>{overdue ? <span className="overview-queue-status is-overdue">已逾期</span> : null}</span>
             <ChevronRight className="overview-queue-arrow" size={18} aria-hidden="true" />
           </button>)}</div> : <div className="overview-queue-empty"><ListTodo size={22} aria-hidden="true" /><p>{tab === 'handling' ? '暂无需要处理的作业' : '暂无待提交的作业'}</p></div>}
         {visible.length > visibleCount ? <div className="overview-more"><span>已显示 {visibleCount} / {visible.length} 项</span><button className="button button-quiet" onClick={() => setVisibleCount(count => count + 50)}>显示更多</button></div> : null}

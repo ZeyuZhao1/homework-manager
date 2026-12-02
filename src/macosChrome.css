@@ -96,7 +96,7 @@
 }
 
 /* Use pull-down menus in the split inspector and inline actions in the single-page detail. */
-.detail-menu { display: none; }
+.detail-add { display: none; }
 
 /* Keep controls in the list header. Only the results and inspector body scroll. */
 .app-shell[data-native-chrome]:is([data-view="overview"], [data-view="files"], [data-view="settings"]),

@@ -10,7 +10,7 @@ export interface EntityStore {
   commit(operationId: string, changes: SyncMutation[]): void
 }
 const fields: Record<EntityType, string[]> = {
-  semester: ['name'], course: ['semester_id','name','code'],
+  semester: ['name','archived'], course: ['semester_id','name','code'],
   assignment: ['course_id','title','description','due_at','status','submission_label','submission_url','submission_notes','source_name','source_text','created_at','updated_at','custom_fields'],
   file: ['name','mime','size','cloud_version','drive_id','drive_resource_key','drive_unavailable','course_path'], link: ['assignment_id','file_id','role','page','chapter','problem','note'],
   common_file: ['course_id','file_id','kind','label'], module_file_link: ['module_id','owner_type','owner_id','owner_label','file_id','role','note','created_at'],
@@ -96,6 +96,7 @@ export class SqlEntityStore implements EntityStore {
     if (!data || Array.isArray(data) || typeof data!=='object' || Object.keys(data).some(key=>!fields[type].includes(key))) throw new ApiError(400,'Unsupported field')
     if (previous?.data===null) return // Explicit tombstones never resurrect through stale edits.
     const merged={...previous?.data,...data}
+    if (type==='semester' && 'archived' in data && data.archived!==0 && data.archived!==1) throw new ApiError(400,'Invalid archive state')
     if (type==='setting' && !['theme','naming_template'].includes(id)) throw new ApiError(400,'Private setting')
     if (type==='ai_setting' && !['assignment_provider_id','material_provider_id','assignment_fallback_provider_ids'].includes(id)) throw new ApiError(400,'Private AI setting')
     if (type === 'ai_setting' && id === 'assignment_fallback_provider_ids') {
@@ -146,7 +147,7 @@ export class SqlEntityStore implements EntityStore {
     for(const key of ['size','max_occurrences','sequence_no','overridden'])if(merged[key]!=null&&(!Number.isSafeInteger(merged[key])||Number(merged[key])<0))throw new ApiError(400,'Invalid number')
     if(merged.overridden!==undefined&&![0,1].includes(Number(merged.overridden)))throw new ApiError(400,'Invalid override state')
     if(type==='calendar'){const value=String(merged.week1_start_date??'');if(!/^\d{4}-\d\d-\d\d$/.test(value)||!Number.isFinite(new Date(value+'T00:00:00Z').getTime())||new Date(value+'T00:00:00Z').toISOString().slice(0,10)!==value)throw new ApiError(400,'Invalid calendar date')}
-    const numbers=['size','max_occurrences','sequence_no','overridden','drive_unavailable']
+    const numbers=['size','max_occurrences','sequence_no','overridden','drive_unavailable','archived']
     const booleans=['enabled']
     for(const [key,value]of Object.entries(merged))if(key!=='custom_fields'&&!numbers.includes(key)&&!booleans.includes(key)&&value!==null&&typeof value!=='string')throw new ApiError(400,'Invalid field type')
     if(type==='recurring_occurrence'&&this.sql.exec("SELECT id FROM entities WHERE type='recurring_occurrence' AND id<>? AND data IS NOT NULL AND ((json_extract(data,'$.series_id')=? AND json_extract(data,'$.sequence_no')=?) OR (? IS NOT NULL AND json_extract(data,'$.assignment_id')=?)) LIMIT 1",id,String(merged.series_id??''),Number(merged.sequence_no??0),typeof merged.assignment_id==='string'?merged.assignment_id:null,typeof merged.assignment_id==='string'?merged.assignment_id:null).toArray().length>0)throw new ApiError(400,'Duplicate recurrence occurrence')

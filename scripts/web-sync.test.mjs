@@ -179,7 +179,7 @@ test('a write obtains a fresh snapshot instead of joining an older in-flight rea
     if(url==='/api/sync') {
       const data=JSON.parse(init.body).operations[0].changes[0].data
       Object.assign(server.rows.find(r=>r.entity_id==='a1').data,data);server.cursor++
-      return Response.json({cursor:server.cursor,changes:[],acknowledged:[],has_more:false,server_time:''})
+      return Response.json({cursor:server.cursor,changes:[],acknowledged:JSON.parse(init.body).operations.map(operation=>operation.operation_id),has_more:false,server_time:''})
     }
     return Response.json({cursor:server.cursor,entities:server.rows,server_time:''})
   })
@@ -297,4 +297,61 @@ test('assignment batch preflights all fields before writing metadata or any grou
   const selection = webSync.stageFile(new File(['only staged'], 'draft.pdf'))
   await assert.rejects(cloudService.saveAssignmentsBatch(inputs, [selection], 'prompt'), /来源原文.*100000/)
   assert.equal(server.calls.filter(call => call.url === '/api/sync').length, 0)
+})
+
+test('a confirmed manual save remains successful when the view refresh fails', async t => {
+  const { cloudService, webSync, server } = await fixture(t)
+  const original = globalThis.fetch
+  const draft = { ...webSync.snapshot().assignments[0], id: 'draft-fixed-id', title: 'New homework' }
+  let blocked = true
+  t.mock.method(globalThis, 'fetch', (url, init) =>
+    url === '/api/snapshot' && blocked ? Promise.resolve(Response.json({ error: 'Temporary failure' }, { status: 503 })) : original(url, init))
+  assert.equal(await cloudService.saveAssignment(draft), draft.id)
+  assert.equal(server.calls.filter(call => call.url === '/api/sync').length, 1)
+  blocked = false
+  assert.equal((await cloudService.snapshot()).assignments.filter(row => row.title === draft.title).length, 1)
+})
+
+test('manual retry keeps its entity and operation IDs after losing both responses', async t => {
+  const { cloudService, webSync, server } = await fixture(t)
+  const original = globalThis.fetch
+  const draft = { ...webSync.snapshot().assignments[0], id: 'draft-fixed-id', title: 'New homework' }
+  let lost = 2
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const response = await original(url, init)
+    if (url === '/api/sync' && lost-- > 0) throw new TypeError('response lost')
+    return response
+  })
+  await assert.rejects(cloudService.saveAssignment(draft), /response lost/)
+  assert.equal(await cloudService.saveAssignment({ ...draft }), draft.id)
+  const operations = server.calls.filter(call => call.url === '/api/sync').map(call => JSON.parse(call.init.body).operations[0])
+  assert.equal(operations.length, 3)
+  assert.equal(new Set(operations.map(operation => operation.operation_id)).size, 1)
+  assert.equal(server.rows.filter(row => row.data?.title === draft.title).length, 1)
+})
+
+test('status and semester archive changes are scoped field patches', async t => {
+  const { cloudService, server } = await fixture(t)
+  await cloudService.setAssignmentStatus('a1', 'done')
+  await cloudService.setSemesterArchived('s1', true)
+  assert.deepEqual(server.calls.filter(call => call.url === '/api/sync').map(call => JSON.parse(call.init.body).operations[0].changes[0].data), [
+    { status: 'done' }, { archived: 1 },
+  ])
+  const snapshot = await cloudService.snapshot()
+  assert.equal(snapshot.semesters[0].archived, 1)
+  assert.equal(snapshot.assignments[0].status, 'done')
+  assert.equal(snapshot.assignments[0].title, 'Task')
+})
+
+test('web attachment batch writes links and audit together and skips an already linked file', async t => {
+  const { cloudService, webSync, server } = await fixture(t)
+  const paths = ['one.pdf', 'two.pdf'].map(name => webSync.stageFile(new File(['synthetic'], name)))
+  const input = { assignment_id: 'a1', paths, role: 'solution', page: '', chapter: '', problem: '', note: '' }
+  assert.equal(await cloudService.linkFilesBatch(input), 2)
+  assert.equal(await cloudService.linkFilesBatch(input), 0)
+  const writes = server.calls.filter(call => call.url === '/api/sync')
+    .map(call => JSON.parse(call.init.body).operations[0].changes)
+    .filter(changes => changes.some(change => change.entity_type === 'link'))
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].map(change => change.entity_type), ['link', 'history', 'link', 'history'])
 })

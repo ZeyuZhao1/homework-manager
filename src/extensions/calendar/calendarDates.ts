@@ -1,3 +1,4 @@
+import { deadlineDay, deadlineTime, deadlineZone } from '../../deadline.ts'
 import type { ActionItem } from '../../actionQueue'
 
 /** Local calendar key: date-only values must not be interpreted as UTC. */
@@ -55,10 +56,11 @@ export function indexCalendarItems(items: ActionItem[]): { byDay: Map<string, Ac
   const undated: ActionItem[] = []
   const timestamps = new Map<ActionItem, number>()
   for (const item of items) {
-    const date = deadlineDate(item.assignment.due_at)
-    timestamps.set(item, date?.getTime() ?? Infinity)
-    if (!date) { undated.push(item); continue }
-    const key = dateKey(date)
+    const { assignment } = item
+    const zone = deadlineZone(assignment)
+    const key = assignment.due_at ? deadlineDay(assignment.due_at, zone) : ''
+    timestamps.set(item, deadlineTime(assignment.due_at, zone))
+    if (!key) { undated.push(item); continue }
     const bucket = byDay.get(key) || []
     bucket.push(item)
     byDay.set(key, bucket)

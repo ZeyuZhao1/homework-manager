@@ -185,12 +185,14 @@ interface ModuleDescriptor {
 
 | 前端服务 | Tauri 命令 | 输入 | 返回 | 主要副作用/约束 |
 | --- | --- | --- | --- | --- |
-| `snapshot()` | `load_snapshot` | 无 | `Snapshot` | 读取完整状态；可能写入文件签名历史 |
+| `snapshot(checkFiles?)` | `load_snapshot` | 可选文件检查开关，默认开启 | `Snapshot` | 检查开启时在数据库锁外读取文件签名，并记录变化。写入后可轻量刷新 |
+| `setSemesterArchived(id, archived)` | `set_semester_archived` | 学期 ID、是否归档 | `void` | 更新学期的归档标记，保留课程、作业和文件关联 |
 | `saveSemester(payload)` | `save_semester` | `Semester` | 学期 ID | 新增或覆盖；名称必填 |
 | `deleteSemester(id)` | `delete_semester` | 学期 ID | `void` | 至少保留一个学期；事务级联课程、作业和当前关联；不删磁盘文件 |
 | `saveCourse(payload)` | `save_course` | `Course` | 课程 ID | 新增或覆盖；名称必填；目录可以为空 |
 | `saveAssignment(payload)` | `save_assignment` | `Assignment` | 作业 ID | 事务写作业和自定义字段；更新最近值 |
 | `saveAssignmentsBatch(assignments, paths, fileRole)` | `save_assignments_batch` | 作业数组、路径数组、文件角色 | 作业 ID 数组 | 单事务创建全部作业，并把每个文件关联到每个作业；任一步失败全部回滚 |
+| `setAssignmentStatus(id, status)` | `set_assignment_status` | 作业 ID、状态 | `void` | 只写状态及更新时间，事务内执行周期作业钩子 |
 | `deleteAssignment(id)` | `delete_assignment` | 作业 ID | `void` | 写取消关联历史后删除；不删磁盘文件 |
 | `saveSettings(payload)` | `save_settings` | `Settings` | `void` | 保存主题和命名模板 |
 
@@ -289,7 +291,9 @@ interface RenamePreview {
 | 前端服务 | Tauri 命令 | 行为 |
 | --- | --- | --- |
 | `backup(path)` | `backup_database` | 使用 SQLite backup API 导出当前数据库 |
-| `restore(path)` | `restore_database` | 接受 `user_version` 1–9；暂存库校验核心结构、引用、模块与迁移后再替换，恢复后断开旧设备授权并暂停同步 |
+| `previewRestore(path)` | `preview_database_restore` | 接受 `user_version` 1–9。校验暂存库并返回预览令牌、学期统计和本机不可访问的引用数量 |
+| `cancelRestore(token)` | `cancel_database_restore` | 释放该令牌关联的暂存副本 |
+| `restore(token)` | `restore_database` | 创建本机恢复点后，使用预览时校验好的副本替换数据库。令牌成功后失效，恢复时暂停同步 |
 | `compactDatabase()` | `compact_database` | 清理无引用文件记录，截断 WAL 并执行 `VACUUM` |
 
 恢复后会重新初始化内置模块的表与提示词兼容逻辑。备份不含 API Key、提示词、模块文件或实际学习文件。
@@ -521,6 +525,10 @@ try {
 `action` 仅允许 `status`、`start`、`poll`、`resolve`、`refresh`、`disconnect`，不能传任意网址或请求路径。读取网页服务时使用已有设备授权；设备凭据不返回前端。
 
 Drive 引用可通过原有 `linkFile` / `linkFilesBatch` 关联并设置用途、页码、章节、题号；`openFile` 在外部浏览器打开经过校验的 Drive URL。关联不创建云端内容版本，不能用于文件系统改名、定位、上传/下载或 AI 附件读取。名称和可访问状态变化记录 `metadata_refreshed` 历史。
+
+### 按作业读取审计历史
+
+桌面在展开详情时调用 `assignment_file_history(assignmentId)`。返回与该作业当前或历史关联文件有关的最近 150 条事件，包含已移除的关联线索。
 
 ### 按文件读取审计历史
 

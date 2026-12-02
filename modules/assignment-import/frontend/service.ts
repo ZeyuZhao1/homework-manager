@@ -151,7 +151,7 @@ export const assignmentImportService = {
         }
         const result = desktopCloud
           ? await invoke<AiResult>('analyze_assignment_in_cloud', { payload: { text, paths, request_id: requestId, provider_ids,
-            confirm_upload: desktopCloud.confirmUpload, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai' } })
+            confirm_upload: desktopCloud.confirmUpload, timezone: 'Asia/Shanghai' } })
           : await service.invokeModule<AiResult>(moduleId, 'assignment.extract', requestId ? { text, paths, request_id: requestId, ...(provider_ids ? { provider_ids } : {}) } : { text, paths })
         signal?.throwIfAborted()
         return result
@@ -165,7 +165,7 @@ export const assignmentImportService = {
       signal?.throwIfAborted()
       const file_ids = await webSync.prepareAiFiles(paths, signal)
       signal?.throwIfAborted()
-      const payload: AiAnalyzeRequest = { text, file_ids, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai', ...(provider_ids ? { provider_ids } : {}) }
+      const payload: AiAnalyzeRequest = { text, file_ids, timezone: 'Asia/Shanghai', ...(provider_ids ? { provider_ids } : {}) }
       return webSync.request<AiResult>('/ai/analyze', payload, undefined, signal)
     }
     return { assignments: [{ course_name: 'Calculus', course_id: 'preview-course-1', title: text.match(/(?:作业|Problem Set)[^\n。]*/)?.[0] || '示例导入作业', description: text.slice(0, 150), due_at: null, submission_label: '', submission_url: '', submission_notes: '', evidence: '浏览器预览示例' }] }

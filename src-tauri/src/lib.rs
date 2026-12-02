@@ -1,4 +1,5 @@
 mod db;
+mod deadline;
 mod drive;
 mod files;
 mod course_paths;
@@ -67,6 +68,7 @@ pub fn run() {
             macos_chrome::update_macos_content_controls,
             db::load_snapshot,
             db::file_history_page,
+            db::assignment_file_history,
             batch_relink::preview_batch_relink,
             batch_relink::apply_batch_relink,
             course_reuse::read_course_template,
@@ -78,12 +80,16 @@ pub fn run() {
             reminders::refresh_assignment_reminders,
             db::save_semester,
             db::delete_semester,
+            db::set_semester_archived,
             db::save_course,
             db::save_assignment,
+            db::set_assignment_status,
             db::save_assignments_batch,
             db::delete_assignment,
             db::save_settings,
             db::backup_database,
+            db::preview_database_restore,
+            db::cancel_database_restore,
             db::restore_database,
             db::compact_database,
             import_sync::preview_assignment_import,

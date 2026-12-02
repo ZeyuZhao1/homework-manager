@@ -107,3 +107,12 @@
     flex: 1 0 100%;
   }
 }
+
+.file-role-picker { margin-bottom: 12px; }
+.file-drive-picker { margin-block: 10px; }
+.file-drawer-selection {
+  padding-inline: 16px;
+  max-height: 24dvh;
+  overflow: auto;
+}
+.file-drawer-selection .selected-path { margin-block: 6px; }

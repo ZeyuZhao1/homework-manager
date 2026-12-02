@@ -254,6 +254,7 @@ fn load_series(conn: &Connection, id: &str) -> Result<SeriesRecord, String> {
 }
 
 fn validate_series(conn: &Connection, input: &SeriesInput) -> Result<(RecurrenceRule,DueRule), String> {
+    crate::deadline::zone(input.rule.get("timezone").and_then(Value::as_str))?;
     if input.course_id.trim().is_empty() || input.name.trim().is_empty() || input.title_template.trim().is_empty() { return Err("请填写课程、周期名称和作业标题模板".into()); }
     let course_exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM courses WHERE id=?1)", [&input.course_id], |r| r.get(0)).map_err(|e| e.to_string())?;
     if !course_exists { return Err("课程不存在".into()); }
@@ -370,6 +371,11 @@ fn academic_week_for(conn: &Connection, rule: &RecurrenceRule, scheduled: NaiveD
     Some(((scheduled.date() - start).num_days() / 7 + 1).max(1) as u32)
 }
 
+fn course_archived(conn: &Connection, course_id: &str) -> Result<bool, String> {
+    conn.query_row("SELECT s.archived FROM courses c JOIN semesters s ON s.id=c.semester_id WHERE c.id=?1", [course_id], |row| row.get(0))
+        .map_err(|e| e.to_string())
+}
+
 fn generate_occurrence(conn: &Connection, occurrence_id: &str) -> Result<String, String> {
     if crate::sync::cloud_managed(conn)? { return Err("云端管理的周期节点需联网后由云端生成或审核补齐".into()) }
     let (series_id,number,scheduled_at,due_at,state,assignment_id): (String,u32,Option<String>,Option<String>,String,Option<String>) = conn.query_row("SELECT series_id,sequence_no,scheduled_at,due_at,state,assignment_id FROM recurring_occurrences WHERE id=?1", [occurrence_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_| "周期节点不存在".to_string())?;
@@ -378,10 +384,15 @@ fn generate_occurrence(conn: &Connection, occurrence_id: &str) -> Result<String,
     let scheduled_raw = scheduled_at.ok_or("周期节点缺少生成时间")?;
     let scheduled = parse_dt(&scheduled_raw)?;
     let series = load_series(conn,&series_id)?;
+    if course_archived(conn, &series.input.course_id)? { return Err("请先恢复已归档的学期".into()); }
     if series.status != "active" { return Err("暂停或结束的周期不能生成作业".into()); }
     let rule: RecurrenceRule = serde_json::from_value(series.input.rule.clone()).map_err(|_| "周期规则格式无效".to_string())?;
     let title = render_title(&series.input.title_template,number,scheduled,academic_week_for(conn,&rule,scheduled));
-    let assignment = Assignment { id:String::new(),course_id:series.input.course_id,title,description:series.input.description,due_at,status:"todo".into(),submission_label:series.input.submission_label,submission_url:series.input.submission_url,submission_notes:series.input.submission_notes,source_name:"周期作业".into(),source_text:series.input.name,created_at:String::new(),updated_at:String::new(),custom_fields:HashMap::new() };
+    let mut custom_fields = HashMap::new();
+    if let Some(zone) = series.input.rule.get("timezone").and_then(Value::as_str).filter(|zone| *zone != crate::deadline::DEFAULT_ZONE) {
+        custom_fields.insert(crate::deadline::ZONE_FIELD.to_owned(), zone.to_owned());
+    }
+    let assignment = Assignment { id:String::new(),course_id:series.input.course_id,title,description:series.input.description,due_at,status:"todo".into(),submission_label:series.input.submission_label,submission_url:series.input.submission_url,submission_notes:series.input.submission_notes,source_name:"周期作业".into(),source_text:series.input.name,created_at:String::new(),updated_at:String::new(),custom_fields };
     let assignment_id = db::create_generated_assignment(conn,assignment)?;
     conn.execute("UPDATE recurring_occurrences SET state='generated',assignment_id=?2,updated_at=?3 WHERE id=?1", params![occurrence_id,assignment_id,db::now()]).map_err(|e| e.to_string())?;
     Ok(assignment_id)
@@ -390,16 +401,42 @@ fn generate_occurrence(conn: &Connection, occurrence_id: &str) -> Result<String,
 pub fn sync(conn: &mut Connection) -> Result<(), String> {
     if crate::sync::cloud_managed(conn)? { return Ok(()) }
     conn.execute("UPDATE recurring_occurrences SET state='skipped',updated_at=?1 WHERE state='generated' AND assignment_id IS NULL", [db::now()]).map_err(|e| e.to_string())?;
-    let now = db::now();
-    let due = {
-        let mut stmt = conn.prepare("SELECT o.id FROM recurring_occurrences o JOIN recurring_series s ON s.id=o.series_id WHERE s.status='active' AND o.state='planned' AND o.assignment_id IS NULL AND o.scheduled_at IS NOT NULL AND o.scheduled_at<=?1 ORDER BY o.scheduled_at,o.sequence_no").map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([&now], |r| r.get::<_,String>(0)).map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?
+    let mut due = {
+        let mut series = conn.prepare(
+            "SELECT s.id,json_extract(s.rule_json,'$.timezone') FROM recurring_series s
+             JOIN courses c ON c.id=s.course_id JOIN semesters t ON t.id=c.semester_id
+             WHERE t.archived=0 AND s.status='active'",
+        ).map_err(|e| e.to_string())?;
+        let mut occurrences = conn.prepare(
+            "SELECT scheduled_at,sequence_no,id FROM recurring_occurrences
+             WHERE series_id=?1 AND state='planned' AND assignment_id IS NULL AND scheduled_at<=?2
+             ORDER BY scheduled_at,sequence_no LIMIT ?3",
+        ).map_err(|e| e.to_string())?;
+        let rows = series.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(|e| e.to_string())?;
+        let mut clocks = HashMap::new();
+        let mut due = Vec::new();
+        for row in rows {
+            let (id, zone) = row.map_err(|e| e.to_string())?;
+            let now = match clocks.entry(zone) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let now = crate::deadline::wall_now(entry.key().as_deref()).or_else(|_| crate::deadline::wall_now(None))?;
+                    entry.insert(now)
+                }
+            };
+            let limit = AUTO_CATCH_UP_LIMIT + 1 - due.len();
+            let matching = occurrences.query_map(params![id, now.as_str(), limit as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, r.get::<_, String>(2)?))
+            }).map_err(|e| e.to_string())?;
+            for row in matching { due.push(row.map_err(|e| e.to_string())?); }
+            if due.len() > AUTO_CATCH_UP_LIMIT { return Ok(()); }
+        }
+        due
     };
-    if due.len() > AUTO_CATCH_UP_LIMIT { return Ok(()) }
+    due.sort_unstable();
     if due.is_empty() { return Ok(()) }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    for id in due { generate_occurrence(&tx,&id)?; }
+    for (_, _, id) in due { generate_occurrence(&tx,&id)?; }
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -416,15 +453,16 @@ pub fn assignment_saved(conn: &Connection, assignment_id: &str) -> Result<(), St
     let rule: RecurrenceRule = serde_json::from_value(series.input.rule.clone()).map_err(|_| "周期规则格式无效".to_string())?;
     let RecurrenceRule::Sequence { completion_trigger,.. } = rule else { return Ok(()) };
     let triggered = if completion_trigger == "submitted" { assignment.7 == "submitted" } else { assignment.7 == "done" || assignment.7 == "submitted" };
-    if !triggered || series.status != "active" { return Ok(()) }
-    if series.input.end_at.as_deref().is_some_and(|end| end < db::now().as_str()) {
+    if !triggered || series.status != "active" || course_archived(conn, &series.input.course_id)? { return Ok(()) }
+    let local_now = crate::deadline::wall_now(series.input.rule.get("timezone").and_then(Value::as_str))?;
+    if series.input.end_at.as_deref().is_some_and(|end| end < local_now.as_str()) {
         conn.execute("UPDATE recurring_occurrences SET state='cancelled',updated_at=?2 WHERE series_id=?1 AND state='blocked'", params![series_id,db::now()]).map_err(|e| e.to_string())?;
         return Ok(())
     }
     let next: Option<String> = conn.query_row("SELECT id FROM recurring_occurrences WHERE series_id=?1 AND sequence_no>?2 AND state='blocked' ORDER BY sequence_no LIMIT 1", params![series_id,sequence_no], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
     if let Some(next_id) = next {
         let due_rule: DueRule = serde_json::from_value(series.input.due_rule.clone()).map_err(|_| "截止规则格式无效".to_string())?;
-        let scheduled = parse_dt(&db::now())?;
+        let scheduled = parse_dt(&local_now)?;
         conn.execute("UPDATE recurring_occurrences SET scheduled_at=?2,due_at=?3,state='planned',updated_at=?4 WHERE id=?1", params![next_id,format_dt(scheduled),due_for(scheduled,&due_rule)?,db::now()]).map_err(|e| e.to_string())?;
         generate_occurrence(conn,&next_id)?;
     }
@@ -463,7 +501,7 @@ fn summary(conn: &Connection, series: &SeriesRecord) -> Result<SeriesSummary, St
     let active = items.iter().filter(|item| matches!(item.assignment_status.as_deref(),Some("todo"|"doing"))).count();
     let planned = items.iter().filter(|item| matches!(item.state.as_str(),"planned"|"blocked")).count();
     let skipped = items.iter().filter(|item| matches!(item.state.as_str(),"skipped"|"cancelled")).count();
-    let now = db::now();
+    let now = crate::deadline::wall_now(series.input.rule.get("timezone").and_then(Value::as_str))?;
     let pending_catch_up = items.iter().filter(|item| item.state == "planned" && item.scheduled_at.as_deref().is_some_and(|date| date <= now.as_str())).count();
     let next_at = items.iter().filter_map(|item| {
         if matches!(item.assignment_status.as_deref(),Some("todo"|"doing"|"done")) { item.due_at.clone().or(item.scheduled_at.clone()) }
@@ -605,12 +643,13 @@ fn skip_recurring_occurrence(conn: &Connection, id: String) -> Result<(), String
 
 fn generate_recurring_occurrence(conn: &Connection, id: String) -> Result<String, String> {
     if crate::sync::cloud_managed(conn)? { return Err("云端管理的周期节点需联网后由云端生成或审核补齐".into()) }
-    let status: String = conn.query_row("SELECT s.status FROM recurring_occurrences o JOIN recurring_series s ON s.id=o.series_id WHERE o.id=?1", [&id], |r| r.get(0)).map_err(|_| "周期节点不存在".to_string())?;
+    let (status, zone, archived): (String, Option<String>, bool) = conn.query_row("SELECT s.status,json_extract(s.rule_json,'$.timezone'),t.archived FROM recurring_occurrences o JOIN recurring_series s ON s.id=o.series_id JOIN courses c ON c.id=s.course_id JOIN semesters t ON t.id=c.semester_id WHERE o.id=?1", [&id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| "周期节点不存在".to_string())?;
+    if archived { return Err("请先恢复已归档的学期".into()); }
     if status != "active" { return Err("暂停或结束的周期不能生成作业".into()); }
     let state_value: String = conn.query_row("SELECT state FROM recurring_occurrences WHERE id=?1", [&id], |r| r.get(0)).map_err(|_| "周期节点不存在".to_string())?;
     if state_value == "blocked" {
         let due_rule_raw: String = conn.query_row("SELECT s.due_rule_json FROM recurring_occurrences o JOIN recurring_series s ON s.id=o.series_id WHERE o.id=?1", [&id], |r| r.get(0)).map_err(|e| e.to_string())?;
-        let due_rule: DueRule = serde_json::from_str(&due_rule_raw).map_err(|_| "截止规则格式无效".to_string())?; let scheduled = parse_dt(&db::now())?;
+        let due_rule: DueRule = serde_json::from_str(&due_rule_raw).map_err(|_| "截止规则格式无效".to_string())?; let scheduled = parse_dt(&crate::deadline::wall_now(zone.as_deref())?)?;
         conn.execute("UPDATE recurring_occurrences SET state='planned',scheduled_at=?2,due_at=?3,updated_at=?4 WHERE id=?1", params![id,format_dt(scheduled),due_for(scheduled,&due_rule)?,db::now()]).map_err(|e| e.to_string())?;
     }
     generate_occurrence(&conn,&id)
@@ -698,7 +737,7 @@ mod tests {
           CREATE TABLE module_file_links(id TEXT PRIMARY KEY,module_id TEXT,owner_type TEXT,owner_id TEXT,owner_label TEXT,file_id TEXT REFERENCES file_assets(id),role TEXT,note TEXT,created_at TEXT);
           CREATE TABLE file_history(id TEXT PRIMARY KEY,file_id TEXT,link_id TEXT,assignment_id TEXT,assignment_title TEXT,event_type TEXT,path TEXT,details TEXT,file_size INTEGER,modified_at_ms INTEGER,occurred_at TEXT);
           CREATE TABLE module_states(module_id TEXT PRIMARY KEY,enabled INTEGER,updated_at TEXT);
-          INSERT INTO semesters VALUES('s','Term',''); INSERT INTO courses VALUES('c','s','Calculus','','');").unwrap();
+          INSERT INTO semesters VALUES('s','Term',''); ALTER TABLE semesters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0; INSERT INTO courses VALUES('c','s','Calculus','','');").unwrap();
         initialize(&conn,std::path::Path::new(".")).unwrap(); conn
     }
 

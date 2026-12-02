@@ -171,7 +171,7 @@ const SPECS: &[Spec] = &[
         kind: "semester",
         table: "semesters",
         key: "id",
-        columns: &["name"],
+        columns: &["name", "archived"],
         filter: "1",
     },
     Spec {
@@ -458,6 +458,14 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             rows.collect::<Result<Vec<_>,_>>().map_err(sql_error)? };
         for (column, definition) in [("drive_id", "TEXT"), ("drive_resource_key", "TEXT"), ("drive_unavailable", "INTEGER NOT NULL DEFAULT 0"), ("course_path", "TEXT")] {
             if !columns.iter().any(|c| c == column) { conn.execute_batch(&format!("ALTER TABLE sync_files ADD COLUMN {column} {definition}")).map_err(sql_error)?; }
+        }
+        let needs_archive_column = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='semesters')
+                AND NOT EXISTS(SELECT 1 FROM pragma_table_info('semesters') WHERE name='archived')",
+            [], |row| row.get::<_, bool>(0),
+        ).map_err(sql_error)?;
+        if needs_archive_column {
+            conn.execute_batch("ALTER TABLE semesters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));").map_err(sql_error)?;
         }
         let has_baseline: bool = {
             let mut stmt = conn
@@ -1307,7 +1315,7 @@ fn apply_entity(
                 let v = match *col {
                     "max_occurrences" | "end_at" | "scheduled_at" | "due_at" | "assignment_id"
                     | "size" | "cloud_version" | "drive_id" | "drive_resource_key" => Value::Null,
-                    "sequence_no" | "overridden" | "drive_unavailable" => json!(0),
+                    "sequence_no" | "overridden" | "drive_unavailable" | "archived" => json!(0),
                     "enabled" => json!(true),
                     "status" => json!(if kind == "assignment" {
                         "todo"
@@ -1529,6 +1537,31 @@ fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
     }
 }
 
+fn prepare_semester_archive_operations(operations: &mut [Operation]) {
+    for operation in operations {
+        operation.changes.retain_mut(|change| {
+            if change.entity_type == "semester" {
+                if let Some(fields) = change.data.as_mut().and_then(Value::as_object_mut) {
+                    fields.remove("archived");
+                    return !fields.is_empty();
+                }
+            }
+            true
+        });
+    }
+}
+
+fn queue_deferred_semester_archives(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "INSERT INTO sync_outbox(entity_type,entity_id,data)
+         SELECT 'semester', s.id, json_object('archived',s.archived)
+         FROM semesters s JOIN sync_shadow b ON b.entity_type='semester' AND b.entity_id=s.id
+         WHERE b.data IS NOT NULL AND s.archived <> coalesce(json_extract(b.data,'$.archived'),0)
+           AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_type='semester' AND o.entity_id=s.id
+             AND (o.data IS NULL OR json_type(o.data,'$.archived') IS NOT NULL));",
+    ).map_err(sql_error)
+}
+
 fn queue_deferred_course_paths(conn: &Connection) -> Result<(), String> {
     // A legacy server acknowledges the rest of a file operation. Once support
     // is advertised, recover the portable reference from local file metadata.
@@ -1740,6 +1773,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
     let health = request(config, reqwest::Method::GET, "/api/health", None, false).await.ok();
     let course_paths = health.as_ref().is_some_and(supports_course_paths);
     let ai_routing = health.as_ref().is_some_and(supports_ai_provider_fallback);
+    let semester_archive = health.as_ref().and_then(|health| health.pointer("/capabilities/semester_archive")).and_then(Value::as_bool) == Some(true);
     let mut page_limit = DEFAULT_PAGE_LIMIT;
     for round in 0..100 {
         ensure_active(state, config)?;
@@ -1750,6 +1784,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
             if course_paths && round == 0 {
                 queue_deferred_course_paths(&tx)?;
             }
+            if semester_archive && round == 0 { queue_deferred_semester_archives(&tx)?; }
             let (cursor, phase) = tx
                 .query_row(
                     "SELECT cursor,baseline_pending FROM sync_runtime WHERE id=1",
@@ -1759,6 +1794,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
                 .map_err(sql_error)?;
             let mut operations = pending_for_wire(&tx, 100, ai_routing)?;
             prepare_wire_operations(&mut operations, course_paths);
+            if !semester_archive { prepare_semester_archive_operations(&mut operations); }
             let mut blocked = None;
             let mut ready = 0;
             for operation in &mut operations {
@@ -2394,7 +2430,7 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let state = AppState {
             db: std::sync::Mutex::new(database()),
-            modules_dir: directory.join("modules"),
+            restore_preview: std::sync::Mutex::new(None), modules_dir: directory.join("modules"),
         };
         let origin = "http://127.0.0.1:9";
         crate::service_config::select_origin(&service_config_path(&state).unwrap(), origin)
@@ -2429,7 +2465,7 @@ mod tests {
     fn runtime_origin_changes_never_reuse_old_device_or_pair_authorization() {
         let directory = std::env::temp_dir().join(format!("sync-services-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
-        let state = AppState { db: std::sync::Mutex::new(database()), modules_dir: directory.join("modules") };
+        let state = AppState { db: std::sync::Mutex::new(database()), restore_preview: std::sync::Mutex::new(None), modules_dir: directory.join("modules") };
         enable(&state.db.lock().unwrap());
         let original = Config { server_url: "https://old.example.test".into(), device_id: "old-device".into(), device_name: "Existing laptop".into(), pair_id: "old-pair".into(), ..Config::default() };
         std::fs::write(config_path(&state).unwrap(), serde_json::to_vec(&original).unwrap()).unwrap();
@@ -2461,7 +2497,7 @@ mod tests {
     fn disconnection_and_database_restore_keep_user_service_selection() {
         let directory = std::env::temp_dir().join(format!("sync-services-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
-        let state = AppState { db: std::sync::Mutex::new(database()), modules_dir: directory.join("modules") };
+        let state = AppState { db: std::sync::Mutex::new(database()), restore_preview: std::sync::Mutex::new(None), modules_dir: directory.join("modules") };
         let path = service_config_path(&state).unwrap();
         crate::service_config::select_origin(&path, "https://personal.example.test").unwrap();
         let before = std::fs::read(&path).unwrap();

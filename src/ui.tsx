@@ -1,9 +1,10 @@
 import { getPlannedStart, plannedStartField } from './reminders'
-import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { deadlineLabel, deadlineTime, deadlineZone } from './deadline'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
-import { AlertCircle, CheckCircle2, ChevronRight, Clock3, ExternalLink, File, FileText, History, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ChevronRight, Clock3, ExternalLink, File, FileText, History, Pencil, Plus, X } from 'lucide-react'
 import { service } from './service'
 import { attachmentName, attachmentLocation, attachmentHint, canOpenAttachment, readableFileName, isCloudReference, isDriveReference } from './filePresentation'
 import { PrintFileActions } from './printing'
@@ -25,10 +26,10 @@ export function fullDate(value: string | null) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
 }
-export function dueState(item: Assignment) {
+export function dueState(item: Assignment, now = Date.now()) {
   if (!item.due_at || item.status === 'submitted') return 'none'
-  const diff = new Date(item.due_at).getTime() - Date.now()
-  if (diff < 0) return 'overdue'
+  const diff = deadlineTime(item.due_at, deadlineZone(item)) - now
+  if (diff <= 0) return 'overdue'
   if (diff < 86400000) return 'today'
   if (diff < 7 * 86400000) return 'soon'
   return 'later'
@@ -116,8 +117,12 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
     return [course.id, semester ? `${course.name} · ${semester}` : course.name]
   }))
   const sortAt = (item: Assignment) => (sortByStart ? getPlannedStart(item) : item.due_at) || '9999'
-  const sortedItems = [...items].sort((a, b) => sortAt(a).localeCompare(sortAt(b)))
-  const listKey = JSON.stringify(sortedItems.map(item => item.id))
+  const sortedItems = useMemo(() => {
+    if (sortByStart) return [...items].sort((a, b) => (getPlannedStart(a) || '9999').localeCompare(getPlannedStart(b) || '9999'))
+    return items.map(item => ({ item, time: deadlineTime(item.due_at, deadlineZone(item)) }))
+      .sort((a, b) => a.time - b.time || a.item.title.localeCompare(b.item.title)).map(row => row.item)
+  }, [items, sortByStart])
+  const listKey = useMemo(() => JSON.stringify(sortedItems.map(item => item.id)), [sortedItems])
   const [shown, setShown] = useState({ key: listKey, count: 100 })
   if (shown.key !== listKey) setShown({ key: listKey, count: 100 })
   const count = shown.key === listKey ? shown.count : 100
@@ -143,17 +148,18 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
           </button>
           {sortByStart ? <small className="assignment-search-match">计划开始 {fullDate(getPlannedStart(item))}</small> : null}
           {match ? <small className="assignment-search-match" title={match}>匹配：{match}</small> : null}
-          <AssignmentMobileSummary course={course} status={status} due={item.due_at ? dateLabel(item.due_at) : '未设截止时间'} overdue={overdue} extra={seriesTitle ? `${seriesTitle} · 周期作业` : fileCount ? `${fileCount} 个附件` : undefined} />
+          <AssignmentMobileSummary course={course} status={status} due={item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '未设截止时间'} overdue={overdue} extra={seriesTitle ? `${seriesTitle} · 周期作业` : fileCount ? `${fileCount} 个附件` : undefined} />
         </td>
         <td title={course}>{course}</td>
-        <td><span className={overdue ? 'date-overdue' : ''}>{item.due_at ? dateLabel(item.due_at) : '—'}</span></td>
+        <td><span className={overdue ? 'date-overdue' : ''}>{item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '—'}</span></td>
         <td>{status}</td>
         <td>{item.submission_label || <span className="muted">—</span>}</td>
         <td>{fileCount ? `${fileCount} 个文件` : <span className="muted">—</span>}</td>
         <td><ChevronRight size={16} aria-hidden="true" /></td>
       </tr>,
     }
-  }), ...groupRows.map(row => ({key:`group-${row.id}`,sortAt:row.sortAt||'9999',node:row.node}))].sort((a,b)=>a.sortAt.localeCompare(b.sortAt))
+  }), ...groupRows.map(row => ({key:`group-${row.id}`,sortAt:row.sortAt||'9999',node:row.node}))]
+  if (groupRows.length) rows.sort((a,b)=>a.sortAt.localeCompare(b.sortAt))
   return <div className="assignment-table-wrap"><table className="assignment-table"><thead><tr><th scope="col">{mode === 'plans' ? '计划' : '作业'}</th><th scope="col">课程</th><th scope="col">{mode === 'plans' ? '下次截止' : '截止时间'}</th><th scope="col">状态</th><th scope="col">提交位置</th><th scope="col">文件</th><th aria-label="打开详情" /></tr></thead><tbody>{rows.map(row => <Fragment key={row.key}>{row.node}</Fragment>)}</tbody></table>{count < sortedItems.length ? <div className="assignment-list-more"><span>已显示 {visibleItems.length} / {sortedItems.length} 项</span><button type="button" onClick={() => setShown({ key: listKey, count: count + 100 })}>显示更多</button></div> : null}{rows.length === 0 ? <div className="empty-list"><CheckCircle2 size={26} aria-hidden="true" /><strong>{emptyFiltered ? '没有符合条件的作业' : '这里还没有作业'}</strong>{emptyFiltered ? <button className="button button-quiet" type="button" onClick={onResetFilters}>查看全部作业</button> : null}</div> : null}</div>
 }
 
@@ -238,9 +244,22 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
   }
   const [expandedHistoryId, setExpandedHistoryId] = useState('')
   const historyOpen = expandedHistoryId === item.id
+  const [desktopHistory, setDesktopHistory] = useState<{ id: string; links: FileLink[]; items: FileHistoryEvent[]; error?: string } | null>(null)
+  const [historyRetry, setHistoryRetry] = useState(0)
+  const desktopHistoryReady = desktopHistory?.id === item.id && desktopHistory.links === links
+  useEffect(() => {
+    if (!service.isDesktop || !historyOpen) return
+    let active = true
+    void service.assignmentFileHistory(item.id).then(
+      items => { if (active) setDesktopHistory({ id: item.id, links, items }) },
+      error => { if (active) setDesktopHistory({ id: item.id, links, items: [], error: errorText(error) }) },
+    )
+    return () => { active = false }
+  }, [item.id, links, historyOpen, historyRetry])
+  const historyEvents = service.isDesktop ? (desktopHistoryReady ? desktopHistory.items : []) : fileHistory
   const historyLabels: Record<string,string> = { tracking_started:'开始追踪', content_changed:'文件内容变化', linked:'关联文件', link_updated:'更新关联', unlinked:'取消关联', common_added:'设为常用文件', common_updated:'更新常用文件', common_removed:'取消常用文件', relocated:'重新定位', renamed:'文件改名', rename_undone:'撤回改名' }
   const historicRoles = new Map<string, FileRole | 'other'>()
-  if (historyOpen) for (const event of fileHistory) {
+  if (historyOpen) for (const event of historyEvents) {
     if (event.assignment_id !== item.id || !event.details.includes('角色：') || historicRoles.has(event.file_id)) continue
     const details = event.details
     historicRoles.set(event.file_id, details.includes('我的解答') ? 'solution' : details.includes('教材参考') ? 'reference' : details.includes('题目材料') ? 'prompt' : 'other')
@@ -250,7 +269,7 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
     { key:'materials', label:'题目与参考', events:[] },
     { key:'other', label:'其他文件', events:[] },
   ]
-  if (historyOpen) for (const event of fileHistory) {
+  if (historyOpen) for (const event of historyEvents) {
     const role = currentRoles.get(event.file_id) || historicRoles.get(event.file_id) || 'other'
     historyGroups[role === 'solution' ? 0 : role === 'prompt' || role === 'reference' ? 1 : 2].events.push(event)
   }
@@ -282,11 +301,11 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
           <option value="" disabled>更多</option>{(item.status === 'todo' || item.status === 'doing') && !statusBusy ? <option value="ready">标为待提交</option> : null}<option value="edit">编辑作业…</option><option value="delete">删除作业…</option>
         </select>
         <button className="button button-quiet detail-secondary detail-web-action" onClick={onEdit}><Pencil size={16} />编辑</button>
-        <button className="button button-quiet detail-secondary detail-web-action danger-hover" onClick={onDelete}><Trash2 size={16} />删除</button>
+        {item.status === 'done' ? <button type="button" className="button button-quiet" data-native-control="detail-mark-submitted" disabled={statusBusy} onClick={() => void changeStatus('submitted')}>标记已提交</button> : null}
       </div>
     </div>
     <div className="detail-body" key={item.id} data-native-scroll-under>{statusBusy ? <span className="detail-saving" role="status">保存中…</span> : null}{statusError ? <InlineError>{statusError}</InlineError> : null}
-    <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{fullDate(item.due_at)}{dueState(item) === 'overdue' ? <em className="danger-text"> · 已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}</div>
+    <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text"> · 已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}</div>
       {links.length ? <>
         <div className="detail-column">
           <h3>题目材料</h3>
@@ -311,7 +330,10 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
     </div>
     {addon}
     {getPlannedStart(item) ? <div className="detail-notes"><h3>计划开始时间</h3><p>{fullDate(getPlannedStart(item))}</p></div> : null}
-    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}{fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{fileHistory.length} 条</em></summary>{historyOpen ? (nonEmptyHistoryGroups.length ? <div className="assignment-history-groups">{nonEmptyHistoryGroups.map(group => <section key={group.key}><h4>{group.label}</h4>{group.events.slice(0,30).map(event => { const asset = filesById.get(event.file_id); return <div className="assignment-history-row" key={event.id}><span className={`file-history-dot event-${event.event_type}`} /><div><div><strong>{historyLabels[event.event_type] || event.event_type}</strong><time>{fullDate(event.occurred_at)}</time></div><button className="assignment-history-file" title={asset ? attachmentLocation(asset) : fileName(event.path)} disabled={!canOpenAttachment(asset, service.isCloud)} onClick={() => { if (asset) void service.openFile(asset.id).catch(error => window.alert(`打开文件失败：${errorText(error)}`)) }}>{asset ? attachmentName(asset) : fileName(event.path)}</button>{event.details ? <small>{event.details}</small> : null}</div></div> })}</section>)}</div> : <div className="history-empty">尚无文件历史；关联解答或题目文件后会开始记录。</div>) : null}</details> : null}{item.source_name || item.source_text ? <details className="source-detail"><summary>来源内容 {item.source_name ? `· ${item.source_name}` : ''}</summary><p>{item.source_text || '没有保存来源原文'}</p></details> : null}</div></div></section>
+    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}{service.isDesktop || fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{!service.isDesktop || desktopHistoryReady && !desktopHistory.error ? `${historyEvents.length} 条` : ''}</em></summary>{historyOpen ? (
+      service.isDesktop && !desktopHistoryReady ? <p className="history-empty" role="status">正在读取文件历史…</p> :
+      service.isDesktop && desktopHistory?.error ? <div className="history-empty"><InlineError>{desktopHistory.error}</InlineError><button type="button" className="button button-quiet" onClick={() => { setDesktopHistory(null); setHistoryRetry(value => value + 1) }}>重试</button></div> :
+      nonEmptyHistoryGroups.length ? <div className="assignment-history-groups">{nonEmptyHistoryGroups.map(group => <section key={group.key}><h4>{group.label}</h4>{group.events.slice(0,30).map(event => { const asset = filesById.get(event.file_id); return <div className="assignment-history-row" key={event.id}><span className={`file-history-dot event-${event.event_type}`} /><div><div><strong>{historyLabels[event.event_type] || event.event_type}</strong><time>{fullDate(event.occurred_at)}</time></div><button className="assignment-history-file" title={asset ? attachmentLocation(asset) : fileName(event.path)} disabled={!canOpenAttachment(asset, service.isCloud)} onClick={() => { if (asset) void service.openFile(asset.id).catch(error => window.alert(`打开文件失败：${errorText(error)}`)) }}>{asset ? attachmentName(asset) : fileName(event.path)}</button>{event.details ? <small>{event.details}</small> : null}</div></div> })}</section>)}</div> : <div className="history-empty">尚无文件历史；关联解答或题目文件后会开始记录。</div>) : null}</details> : null}{item.source_name || item.source_text ? <details className="source-detail"><summary>来源内容 {item.source_name ? `· ${item.source_name}` : ''}</summary><p>{item.source_text || '没有保存来源原文'}</p></details> : null}</div></div></section>
 }
 
 export function InlineError({ children }: { children: ReactNode }) { return <div className="inline-error"><AlertCircle size={16} />{children}</div> }

@@ -107,16 +107,20 @@ const occurrenceId = (series: string, number: number) => `recurring:${series}:${
 const assignmentId = (id: string) => `assignment:${id}`
 function title(series: Row, occurrence: Row): string { return text(series.title_template).replaceAll('{num}', String(occurrence.sequence_no)).replaceAll('{week}', String(occurrence.sequence_no)).replaceAll('{date}', text(occurrence.scheduled_at).slice(0,10)) }
 function generatedAssignment(series: Row, o: Row, now: string): Row {
-  return { id: assignmentId(o.id), course_id: series.course_id, title: title(series,o), description: series.description ?? '', due_at: o.due_at, status: 'todo', submission_label: series.submission_label ?? '', submission_url: series.submission_url ?? '', submission_notes: series.submission_notes ?? '', source_name: '周期作业', source_text: series.name, custom_fields: {}, created_at: now, updated_at: now }
+  const timezone = text(parse(series.rule_json).timezone, text(series.timezone, 'Asia/Shanghai'))
+  return { id: assignmentId(o.id), course_id: series.course_id, title: title(series,o), description: series.description ?? '', due_at: o.due_at, status: 'todo', submission_label: series.submission_label ?? '', submission_url: series.submission_url ?? '', submission_notes: series.submission_notes ?? '', source_name: '周期作业', source_text: series.name, custom_fields: timezone === 'Asia/Shanghai' ? {} : { 'homeworkbook.deadline_timezone': timezone }, created_at: now, updated_at: now }
 }
 function calculate(store: RecurrenceStore, now: Date, action?: { action: string; id?: string; decisions?: { occurrence_id: string; action: string }[] }): { changes: SyncMutation[]; assignment_id?: string } {
   const entities = store.snapshot().entities, seriesRows = rows(entities, 'recurring_series'), calendars = rows(entities, 'calendar')
   const moduleState = rows(entities, 'module_state').find(row => row.id === 'builtin.assignment.recurring')
   if (moduleState && (moduleState.enabled === false || moduleState.enabled === 0)) { if (action) throw new Error('周期作业模块已停用'); return { changes:[] } }
+  const archivedSemesters = new Set(rows(entities, 'semester').filter(semester => semester.archived === 1).map(semester => semester.id))
+  const archivedCourses = new Set(rows(entities, 'course').filter(course => archivedSemesters.has(text(course.semester_id))).map(course => course.id))
   const occurrenceRows = rows(entities, 'recurring_occurrence'), assignments = new Map(rows(entities, 'assignment').map(a => [a.id, a]))
   const changes: SyncMutation[] = [], all = new Map(occurrenceRows.map(o => [o.id, o])), due: { series: Row; occurrence: Row; now: string }[] = []
   const update = (o: Row) => { all.set(o.id, o); changes.push(mutation('recurring_occurrence', o)) }
   for (const series of seriesRows) {
+    if (archivedCourses.has(text(series.course_id))) continue
     const rule = parse(series.rule_json), dueRule = parse(series.due_rule_json)
     const localNow = zonedNow(now, text(rule.timezone, text(series.timezone, 'Asia/Shanghai')))
     if (dueRule.version !== 1) throw new Error('截止规则版本无效')
@@ -175,6 +179,7 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
     for (const decision of decisions) {
       const o = all.get(decision.occurrence_id), series = seriesRows.find(s => s.id === o?.series_id)
       if (!o || !series) throw new Error('周期节点不存在')
+      if (archivedCourses.has(text(series.course_id))) throw new Error('请先恢复已归档的学期')
       const localNow = zonedNow(now,text(parse(series.rule_json).timezone,text(series.timezone,'Asia/Shanghai')))
       if (decision.action === 'generate') result = generate(series,o,localNow)
       else if (decision.action === 'skip' && !o.assignment_id && ['planned','blocked','skipped'].includes(text(o.state))) update({ ...o,state:'skipped',updated_at:localNow })

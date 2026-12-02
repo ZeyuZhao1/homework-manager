@@ -49,18 +49,43 @@ function checkSyncFields(data: EntityData | null) {
 
 const syncBody = (operation: SyncOperation, cursor = state.cursor) => ({ cursor, operations: [operation], limit: 1 })
 const sendOperation = (operation: SyncOperation, signal?: AbortSignal) => request<SyncResponse>('/sync', syncBody(operation), 'POST', signal)
-async function mutate(changes: SyncMutation[], operationId: string = crypto.randomUUID()) {
+async function mutate(changes: SyncMutation[], operationId: string = crypto.randomUUID(), refreshView = true) {
   if (!changes.length) return
   for (const change of changes) checkSyncFields(change.data)
   const operation = { operation_id: operationId, changes }
   try { await sendOperation(operation) } catch (error) { if (error instanceof TypeError) await sendOperation(operation); else throw error }
-  await refresh(true)
+  if (refreshView) await refresh(true)
 }
 function patch(type: EntityType, id: string, data: EntityData, original?: EntityData): SyncMutation {
   const old = original || entities(type).find(row => row.id === id)
   return { entity_type: type, entity_id: id, data: Object.fromEntries(Object.entries(data).filter(([key, value]) => key !== 'id' && JSON.stringify(old?.[key]) !== JSON.stringify(value))) }
 }
 async function save(type: EntityType, input: { id?: string }, data: EntityData) { const id = input.id || crypto.randomUUID(); const original = (input as { [baseline]?: EntityData })[baseline]; await mutate([patch(type, id, data, original)]); return id }
+const pendingAssignments = new Map<string, { signature: string; operation: SyncOperation }>()
+async function saveAssignment(input: Assignment) {
+  const id = input.id || crypto.randomUUID()
+  const data = { ...input }
+  const signature = JSON.stringify(data)
+  const pending = pendingAssignments.get(id)
+  const original = (input as Assignment & { [baseline]?: EntityData })[baseline]
+  const operation = pending?.signature === signature ? pending.operation : {
+    operation_id: crypto.randomUUID(), changes: [patch('assignment', id, data, original)],
+  }
+  checkSyncFields(operation.changes[0].data)
+  pendingAssignments.set(id, { signature, operation })
+  const send = async () => {
+    const result = await sendOperation(operation, AbortSignal.timeout(60_000))
+    if (!result.acknowledged.includes(operation.operation_id)) throw new Error('同步服务尚未确认写入')
+  }
+  try { await send() } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    await send()
+  }
+  if (pendingAssignments.get(id)?.operation === operation) pendingAssignments.delete(id)
+  // A confirmed write is complete. The caller can retry loading the view.
+  await refresh(true).catch(() => {})
+  return id
+}
 const remove = (type: EntityType, id: string) => mutate([{ entity_type: type, entity_id: id, data: null }])
 function history(fileId: string, event: FileHistoryEvent['event_type'], link?: Partial<FileLink>, assignmentTitle?: string): SyncMutation {
   const file = entities('file').find(row => row.id === fileId)
@@ -253,14 +278,35 @@ export const cloudService = {
     await mutate(changes); return ids
   },
   saveSemester: (input: Semester) => save('semester', input, { name: input.name }),
+  setSemesterArchived: (id: string, archived: boolean) => mutate([patch('semester', id, { archived: archived ? 1 : 0 })], undefined, false),
   async deleteSemester(id: string) { if (entities('semester').length <= 1) throw new Error('至少需要保留一个学期'); await remove('semester', id) },
   saveCourse: (input: Course) => save('course', input, { semester_id: input.semester_id, name: input.name, code: input.code }),
-  saveAssignment: (input: Assignment) => save('assignment', input, { ...input }),
+  saveAssignment: (input: Assignment) => saveAssignment(input),
+  setAssignmentStatus: (id: string, status: Assignment['status']) => mutate([patch('assignment', id, { status })], undefined, false),
   deleteAssignment: (id: string) => remove('assignment', id),
   saveAssignmentsBatch,
   saveSettings: (settings: Settings) => { const original = (settings as unknown as { [baseline]?: EntityData })[baseline]; return mutate(Object.entries(settings).filter(([key, value]) => !original || original[key] !== value).map(([key, value]) => patch('setting', key, { value }))) },
   async linkFile(input: LinkInput) { const file_id = await resolveFile(input.path); const id = input.id || crypto.randomUUID(); const data = { assignment_id: input.assignment_id, file_id, role: input.role, page: input.page, chapter: input.chapter, problem: input.problem, note: input.note }; await mutate([patch('link', id, data), history(file_id, input.id ? 'link_updated' : 'linked', { ...data, id })]); return id },
-  async linkFilesBatch(input: LinkBatchInput) { for (const path of input.paths) await cloudService.linkFile({ ...input, path, id: '' }); return input.paths.length },
+  async linkFilesBatch(input: LinkBatchInput) {
+    if (!['prompt', 'reference', 'solution'].includes(input.role)) throw new Error('无效的文件角色')
+    const paths = [...new Set(input.paths)]
+    if (!paths.length) throw new Error('请至少选择一个文件')
+    if (paths.length * 2 > syncLimits.maxChanges) throw new Error('附件过多，请分批关联')
+    await refresh(true)
+    const existing = new Set(entities('link')
+      .filter(row => row.assignment_id === input.assignment_id && row.role === input.role).map(row => row.file_id))
+    const changes: SyncMutation[] = []
+    for (const path of paths) {
+      const file_id = await resolveFile(path)
+      if (existing.has(file_id)) continue
+      existing.add(file_id)
+      const { assignment_id, role, page, chapter, problem, note } = input
+      const link = { id: crypto.randomUUID(), assignment_id, file_id, role, page, chapter, problem, note }
+      changes.push(patch('link', link.id, link), history(file_id, 'linked', link))
+    }
+    await mutate(changes, undefined, false)
+    return changes.length / 2
+  },
   saveFileLink: (input: FileLink) => mutate([patch('link', input.id, { ...input }, (input as unknown as { [baseline]?: EntityData })[baseline]), history(input.file_id, 'link_updated', input)]),
   async unlinkFile(id: string) { const link = entities('link').find(row => row.id === id) as unknown as FileLink | undefined; await mutate([{ entity_type: 'link', entity_id: id, data: null }, ...(link ? [history(link.file_id, 'unlinked', link)] : [])]) },
   async saveCommonFile(input: { course_id: string; path: string; kind: CommonFile['kind']; label: string }) { const file_id = await resolveFile(input.path); const id = `${input.course_id}:${file_id}`; const existed = entities('common_file').some(row => row.id === id); await mutate([patch('common_file', id, { course_id: input.course_id, file_id, kind: input.kind, label: input.label }), history(file_id, existed ? 'common_updated' : 'common_added')]); return file_id },

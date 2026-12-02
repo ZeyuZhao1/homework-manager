@@ -139,10 +139,24 @@ test('desktop input rejects ambiguous routes, unconfirmed files and oversized st
     desktopMultipart(input, [['notice.unsupported', bytes]])]) {
     assert.equal((await handleAi(invalid, env, store, true)).status, 400)
   }
-  const oversized = desktopMultipart(input, [['notice.png', new Uint8Array(23 * 1024 * 1024)]])
-  assert.equal(oversized.headers.get('Content-Length'), null)
+  // Feed a controlled stream so the test can observe cancellation without
+  // relying on Node's multipart request producer after the consumer rejects it.
+  const boundary = 'homework-size-test'
+  const prefix = new TextEncoder().encode(`--${boundary}\r\nContent-Disposition: form-data; name="attachments"; filename="notice.png"\r\nContent-Type: image/png\r\n\r\n`)
+  const chunk = new Uint8Array(1024 * 1024)
+  let pulls = 0
+  let cancelled = false
+  const stream = new ReadableStream({
+    pull(controller) { controller.enqueue(pulls++ === 0 ? prefix : chunk) },
+    cancel() { cancelled = true },
+  })
+  const oversized = new Request(desktopUrl, {
+    method: 'POST', duplex: 'half', body: stream,
+    headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'X-AI-Upload-Confirmed': 'true' },
+  })
   const response = await handleAi(oversized, env, store, true)
   assert.equal(response.status, 413)
+  assert.equal(cancelled, true)
 })
 test('strict outer JSON parsing, field types, course ambiguity and actual calendar dates', () => {
   const courses = [{ id: 'a', name: 'Calculus', code: 'M1' }]

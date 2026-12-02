@@ -16,7 +16,7 @@ export function installMobileViewport() {
   const settling = new Set<number>()
   const isEditing = () => document.activeElement?.matches('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="file"]):not([type="range"]):not([type="color"]), textarea, [contenteditable="true"]')
   const zoomPolicy = () => {
-    if (touchInput.matches) viewport?.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content')
+    if (standalone && touchInput.matches) viewport?.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content')
     else if (previousViewport != null) viewport?.setAttribute('content', previousViewport)
   }
   const clearGeometry = () => {
@@ -68,7 +68,7 @@ export function installMobileViewport() {
   const preventGesture = (event: Event) => { if (event.cancelable) event.preventDefault() }
   const start = (event: TouchEvent) => { const touch = event.touches[0]; if (touch) { x = touch.clientX; y = touch.clientY } }
   const move = (event: TouchEvent) => {
-    if (event.touches.length > 1) { if (touchInput.matches) preventGesture(event); return }
+    if (event.touches.length > 1) { if (standalone && touchInput.matches) preventGesture(event); return }
     if (!small.matches || !event.touches.length || !standalone && visual && visual.scale > 1.01) return
     const touch = event.touches[0], dx = touch.clientX - x, dy = touch.clientY - y
     x = touch.clientX; y = touch.clientY
@@ -90,7 +90,7 @@ export function installMobileViewport() {
   measure()
   visual?.addEventListener('resize', schedule); visual?.addEventListener('scroll', schedule)
   window.addEventListener('resize', schedule); window.addEventListener('focusin', settle); window.addEventListener('focusout', settle); window.addEventListener('pageshow', settle); window.addEventListener('orientationchange', settle); small.addEventListener('change', mediaChange)
-  const gesture = (event: Event) => { if (touchInput.matches) preventGesture(event) }
+  const gesture = (event: Event) => { if (standalone && touchInput.matches) preventGesture(event) }
   document.addEventListener('gesturestart', gesture, { passive: false })
   document.addEventListener('gesturechange', gesture, { passive: false })
   document.addEventListener('touchstart', start, { passive: true, capture: true })

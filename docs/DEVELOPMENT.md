@@ -210,6 +210,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib modules::builtin_registry:
 
 ### 7.2 前端验证
 
+`pnpm test` 包含保存回执后快照失败、操作 ID 重试、状态字段补丁、跨时区和夏令时的回归。
+
 当前仓库没有独立前端测试框架，最低要求是：
 
 ```powershell
