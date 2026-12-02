@@ -1674,10 +1674,10 @@ mod tests {
     }
 
     fn mock_provider(response: Value, inspect: impl FnOnce(&str, &Value) + Send + 'static) -> (String, std::thread::JoinHandle<()>) {
-        mock_provider_http(200, response, inspect)
+        mock_provider_http(200, Some(response), inspect)
     }
 
-    fn mock_provider_http(status: u16, response: Value, inspect: impl FnOnce(&str, &Value) + Send + 'static) -> (String, std::thread::JoinHandle<()>) {
+    fn mock_provider_http(status: u16, response: Option<Value>, inspect: impl FnOnce(&str, &Value) + Send + 'static) -> (String, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
@@ -1701,6 +1701,7 @@ mod tests {
                 bytes.extend_from_slice(&buffer[..size]);
             }
             inspect(&headers, &serde_json::from_slice(&bytes[body_start..body_start + body_len]).unwrap());
+            let Some(response) = response else { return; };
             let body = response.to_string();
             write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
@@ -1713,7 +1714,7 @@ mod tests {
 
     #[test]
     fn fallback_uses_a_separate_provider_and_only_its_bound_credential() {
-        let (first, first_server) = mock_provider_http(429, json!({"error": "upstream details"}), |headers, _| {
+        let (first, first_server) = mock_provider_http(429, Some(json!({"error": "upstream details"})), |headers, _| {
             assert!(headers.contains("authorization: bearer first-fixture"));
         });
         let (second, second_server) = mock_provider(json!({"choices":[{"finish_reason":"stop","message":{"content":"{\"assignments\":[{\"title\":\"B\"}]}"}}]}), |headers, body| {
@@ -1733,14 +1734,16 @@ mod tests {
 
     #[test]
     fn cancellation_and_terminal_responses_do_not_contact_backup() {
-        for (cancel, reply, expected) in [
-            (true, json!({"error": "failed"}), CANCELLED),
-            (false, json!({"choices":[{"finish_reason":"content_filter"}]}), CONTENT_BLOCKED),
-            (false, json!({"choices":[{"finish_reason":"stop","message":{"content":"{\"assignments\":[]}"}}]}), NO_ASSIGNMENTS),
+        for (reply, expected) in [
+            (None, CANCELLED),
+            (Some(json!({"choices":[{"finish_reason":"content_filter"}]})), CONTENT_BLOCKED),
+            (Some(json!({"choices":[{"finish_reason":"stop","message":{"content":"{\"assignments\":[]}"}}]})), NO_ASSIGNMENTS),
         ] {
+            let cancel = reply.is_none();
             let signal = Arc::new(AnalysisCancellation::default());
             let server_signal = Arc::clone(&signal);
-            let (first, server) = mock_provider(reply, move |_, _| {
+            // Cancellation may close the connection as soon as the request is read.
+            let (first, server) = mock_provider_http(200, reply, move |_, _| {
                 if cancel { server_signal.cancel(); }
             });
             let backup = TcpListener::bind("127.0.0.1:0").unwrap();
