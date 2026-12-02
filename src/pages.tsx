@@ -23,19 +23,22 @@ const BatchRelinkDialog = lazy(() => import('./BatchRelinkDialog').then(module =
 const CourseTemplateDialog = lazy(() => import('./CourseReuse').then(module => ({ default: module.CourseTemplateDialog })))
 const SemesterReuseDialog = lazy(() => import('./CourseReuse').then(module => ({ default: module.SemesterReuseDialog })))
 
+const fileBatchSize = 100
+
 type FileIndex = { links: Snapshot['links']; moduleLinks: Snapshot['module_file_links']; commonFiles: Snapshot['common_files']; events: Snapshot['file_history']; courses: Course[]; courseIds: Set<string> }
 
 function FileRelations({ file, relations, assignments, onOpenAssignment }: { file: FileAsset; relations: FileIndex; assignments: Map<string, Snapshot['assignments'][number]>; onOpenAssignment: (id: string) => void }) {
+  const [expanded, setExpanded] = useState(false)
   const { links, moduleLinks, commonFiles, courses } = relations
   const assignmentCount = new Set(links.map(link => link.assignment_id)).size
   const courseSummary = courses.length > 1 ? `${courses[0].name} 等 ${courses.length} 门科目` : courses[0]?.name
   const relationSummary = [assignmentCount ? `${assignmentCount} 个作业` : '', moduleLinks.length ? `${moduleLinks.length} 个周期任务` : '', commonFiles.length ? '常用文件' : ''].filter(Boolean).join(' · ')
-  return <details className="file-relation-details">
+  return <details className="file-relation-details" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>
       <span className="file-relation-summary-text">{courseSummary ? <span className="file-relation-course">{courseSummary}</span> : null}<span>{relationSummary || '文件详情'}</span></span>
       <ChevronDown size={14} aria-hidden="true" />
     </summary>
-    <div className="file-relation-content">
+    {expanded ? <div className="file-relation-content">
       {courses.length ? <div className="file-relation-courses">{courses.map(course => <span key={course.id}>{course.name}</span>)}</div> : null}
       {links.length ? <div className="file-relation-links">{links.map(link => <button className="file-relation-assignment" key={link.id} onClick={() => onOpenAssignment(link.assignment_id)}>
         <span className="file-relation-assignment-main"><span className="file-relation-assignment-title">{assignments.get(link.assignment_id)?.title || '未知作业'}</span><span className="file-relation-role">{roleLabels[link.role]}</span></span>
@@ -46,12 +49,13 @@ function FileRelations({ file, relations, assignments, onOpenAssignment }: { fil
       {commonFiles.map(item => <p className="file-relation-owner" key={item.course_id}>常用文件{item.label ? ` · ${item.label}` : ''}</p>)}
       {!links.length && !moduleLinks.length && !commonFiles.length ? <p className="file-relation-owner">暂无当前关联，文件记录仍保留。</p> : null}
       <div className="file-relation-location"><span>文件位置</span><p>{attachmentLocation(file)}</p></div>
-    </div>
+    </div> : null}
   </details>
 }
 
 export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo, onBatchApplied }: { snapshot: Snapshot; onBatchApplied: (count: number) => Promise<void>; onRelink: (file: FileAsset) => void; onOpenAssignment: (id: string) => void; onUndo: (id: string) => void }) {
   const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(fileBatchSize)
   const [missingOnly, setMissingOnly] = useState(false)
   const [repairIds, setRepairIds] = useState<string[] | null>(null)
   const [typeFilter, setTypeFilter] = useState('')
@@ -107,25 +111,32 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo, onBatc
   const typeOf = (path: string) => { const ext = path.split(' · ')[0].split('.').at(-1)?.toLowerCase(); return ext === 'pdf' ? 'pdf' : ['doc','docx'].includes(ext || '') ? 'word' : ['png','jpg','jpeg','webp','gif','bmp','tif','tiff'].includes(ext || '') ? 'image' : 'other' }
   const needle = query.trim().toLowerCase()
   const hasFilters = !!(needle || missingOnly || typeFilter || courseFilter)
-  const visible = usedFiles.filter(({ file, relations, owners }) => (!missingOnly || (isDriveReference(file) ? file.drive_unavailable : file.missing)) && (!typeFilter || typeOf(attachmentName(file)) === typeFilter) && (!courseFilter || relations.courseIds.has(courseFilter)) && `${attachmentName(file)} ${isCloudReference(file.path) || isDriveReference(file) ? '' : file.path} ${owners}`.toLowerCase().includes(needle))
+  const visible = useMemo(() => usedFiles.filter(({ file, relations, owners }) => {
+    if (missingOnly && !(isDriveReference(file) ? file.drive_unavailable : file.missing)) return false
+    if (typeFilter && typeOf(attachmentName(file)) !== typeFilter) return false
+    if (courseFilter && !relations.courseIds.has(courseFilter)) return false
+    if (!needle) return true
+    const path = isCloudReference(file.path) || isDriveReference(file) ? '' : file.path
+    return `${attachmentName(file)} ${path} ${owners}`.toLowerCase().includes(needle)
+  }), [usedFiles, missingOnly, typeFilter, courseFilter, needle])
   const eventLabels: Record<string,string> = { tracking_started:'开始追踪', content_changed:'检测到文件变化', linked:'关联到作业', link_updated:'更新关联信息', unlinked:'移除关联', common_added:'设为常用文件', common_updated:'更新常用文件', common_removed:'取消常用文件', module_linked:'关联到周期任务', module_unlinked:'取消周期关联', relocated:'重新定位', renamed:'文件改名', rename_undone:'撤回改名' }
   const sizeLabel = (size: number | null) => size === null ? '' : size < 1024 ? `${size} B` : size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
   const missingCount = usedFiles.filter(({ file }) => isDriveReference(file) ? file.drive_unavailable : file.missing).length
-  const clearFilters = () => { setQuery(''); setMissingOnly(false); setTypeFilter(''); setCourseFilter('') }
+  const clearFilters = () => { setLimit(fileBatchSize); setQuery(''); setMissingOnly(false); setTypeFilter(''); setCourseFilter('') }
   const repairable = service.isDesktop ? visible.filter(({ file }) => file.missing && !isDriveReference(file) && !isCloudReference(file.path)).map(({ file }) => file.id) : []
   return <section className="file-workspace">
     <header className="page-header"><div><h1>文件</h1><p>{usedFiles.length} 个关联文件{missingCount ? <> · <span className="danger-text">{missingCount} 个链接待修复</span></> : null}</p></div></header>
     <div className="file-page-toolbar" data-native-fixed>
-      <div className="search-field"><Search size={17} aria-hidden="true" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索文件名或路径" aria-label="搜索文件" /></div>
-      <select data-native-control="file-type" aria-label="按文件类型筛选" value={typeFilter} onChange={event => setTypeFilter(event.target.value)}><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="image">图片</option><option value="other">其他</option></select>
-      <select data-native-control="file-course" aria-label="按课程筛选" value={courseFilter} onChange={event => setCourseFilter(event.target.value)}><option value="">全部课程</option>{snapshot.courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
-      <label className="checkbox-label"><input type="checkbox" checked={missingOnly} onChange={event => setMissingOnly(event.target.checked)} />仅显示失效链接</label>
+      <div className="search-field"><Search size={17} aria-hidden="true" /><input value={query} onChange={event => { setQuery(event.target.value); setLimit(fileBatchSize) }} placeholder="搜索文件名或路径" aria-label="搜索文件" /></div>
+      <select data-native-control="file-type" aria-label="按文件类型筛选" value={typeFilter} onChange={event => { setTypeFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="image">图片</option><option value="other">其他</option></select>
+      <select data-native-control="file-course" aria-label="按课程筛选" value={courseFilter} onChange={event => { setCourseFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部课程</option>{snapshot.courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
+      <label className="checkbox-label"><input type="checkbox" checked={missingOnly} onChange={event => { setMissingOnly(event.target.checked); setLimit(fileBatchSize) }} />仅显示失效链接</label>
       {repairable.length ? <button className="button button-quiet" type="button" onClick={() => setRepairIds(repairable)}><Link2 size={16} aria-hidden="true" />批量修复（{repairable.length}）</button> : null}
     </div>
     <div className="file-workspace-body">
       {hasFilters ? <div className="workspace-results"><span role="status">{visible.length} 个匹配文件</span><button type="button" onClick={clearFilters}><X size={14} aria-hidden="true" />清除筛选</button></div> : null}
       <div className="file-page-list">
-        {visible.map(({ file, relations }) => {
+        {visible.slice(0, limit).map(({ file, relations }) => {
           const name = attachmentName(file)
           const drive = isDriveReference(file)
           const cloud = isCloudReference(file.path)
@@ -182,6 +193,10 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo, onBatc
             </div> : null}
           </article>
         })}
+        {visible.length > fileBatchSize ? <div className="assignment-list-more">
+          <span role="status">已显示 {Math.min(limit, visible.length)} / {visible.length} 个文件</span>
+          {limit < visible.length ? <button type="button" onClick={() => setLimit(current => current + fileBatchSize)}>显示更多文件</button> : null}
+        </div> : null}
         {!visible.length ? <div className="empty-list">
           <FolderOpen size={26} aria-hidden="true" /><strong>{hasFilters ? '没有符合筛选条件的文件' : '还没有关联文件'}</strong>
           {hasFilters ? <button className="button button-quiet" type="button" onClick={clearFilters}>清除筛选</button> : <span>从作业详情添加题目材料或解答。</span>}

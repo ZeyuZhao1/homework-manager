@@ -186,7 +186,7 @@ function LinkedFile({ link, file, printModules, onEdit, onRename, onRelink }: { 
         <button className="text-link file-name-link" onClick={open} disabled={!openable} title={hint || (file ? attachmentName(file) : undefined)}>
           <span>{file ? attachmentName(file) : '未知文件'}</span>{openable ? <ExternalLink size={13} /> : null}
         </button>
-        <small>{roleLabels[link.role]}{link.page ? ` · p.${link.page}` : ''}{link.chapter ? ` · ${link.chapter}` : ''}{link.problem ? ` · 第 ${link.problem} 题` : ''}</small>
+        <small>{roleLabels[link.role]}{link.page ? ` · 第 ${link.page} 页` : ''}{link.chapter ? ` · ${link.chapter}` : ''}{link.problem ? ` · 第 ${link.problem} 题` : ''}</small>
         {hint ? <span className="muted">{hint}</span> : null}
         {canRelink ? <button type="button" className="text-link" onClick={onRelink}>关联本机文件</button> : null}
       </div>

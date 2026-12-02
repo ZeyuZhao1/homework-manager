@@ -285,7 +285,7 @@ function App() {
     const searchMatches = new Map<string, string>()
     const filtered = scoped.filter(item => {
       if (searchCourseId && item.course_id !== searchCourseId) return false
-      if (view === 'all' && !matchesDueRange(item.due_at, searchScope.from, searchScope.to)) return false
+      if (view === 'all' && !matchesDueRange(item.due_at, searchScope.from, searchScope.to, deadlineZone(item))) return false
       if (filter === 'open' && !isOpen(item)) return false
       if (filter === 'doing' && item.status !== 'doing') return false
       if (filter === 'done' && item.status !== 'done') return false
@@ -505,6 +505,7 @@ function App() {
   const inboxLabel = pendingImportCount ? `导入待审核 (${pendingImportCount})` : '导入待审核'
   const showInbox = syncModules.length > 0
   const semesters = snapshot?.semesters
+  const creationModules = useMemo(() => view === 'plans' ? enabledAppModules.filter(module => !module.assignmentList) : enabledAppModules, [view, enabledAppModules])
   const chrome = useMemo<Omit<MacosChromeState, 'blocked'> | null>(() => {
     if (!service.isMacDesktop || !semesters) return null
     return {
@@ -514,12 +515,12 @@ function App() {
       showPlans, showSearch, searchReset, searchText: search, showAddAssignment, canAddAssignment,
       assignmentFilter: showSearch ? { selected: filter, options: [...assignmentFilters] } : null,
       tools: showAddAssignment ? [
-        ...enabledAppModules.flatMap(module => module.actionLabel ? [{ id: `module:${module.id}`, name: module.actionLabel }] : []),
+        ...creationModules.flatMap(module => module.actionLabel ? [{ id: `module:${module.id}`, name: module.actionLabel }] : []),
         ...(showInbox ? [{ id: 'inbox', name: inboxLabel }] : []),
       ] : [],
       theme: currentTheme ?? 'system',
     }
-  }, [semesters, semesterCourses, semesterId, courseId, view, showPlans, showSearch, searchReset, search, showAddAssignment, canAddAssignment, filter, enabledAppModules, showInbox, inboxLabel, currentTheme])
+  }, [semesters, semesterCourses, semesterId, courseId, view, showPlans, showSearch, searchReset, search, showAddAssignment, canAddAssignment, filter, creationModules, showInbox, inboxLabel, currentTheme])
   const nativeChrome = useMacosChrome(chrome, ({ action, value, searchReset: revision }) => {
     if (action === 'view') {
       switch (value) {
@@ -566,7 +567,7 @@ function App() {
     return () => cancelAnimationFrame(frame)
   }, [fileDrawer, drawerValid, drawerAssignment, isMobile])
   const detailCovered = !!(restorePreview || editor || fileDrawer && drawerValid || renameLink || activeModuleId || importInboxOpen || courseEditor || semesterEditor)
-  const webActions = nativeChrome ? enabledAppModules.filter(module => !module.actionLabel) : enabledAppModules
+  const webActions = nativeChrome ? creationModules.filter(module => !module.actionLabel) : creationModules
   const nativeCompactDetail = nativeChrome && narrowWorkspace && !!detailContent
   useEffect(() => {
     if (nativeCompactDetail) inspectorRef.current?.focus({ preventScroll: true })
@@ -597,7 +598,7 @@ function App() {
             {moreOpen ? <div className="mobile-more-menu" id="mobile-create-actions" onClick={() => setMoreOpen(false)}>
               {!nativeChrome ? <button className="button button-quiet" disabled={!canAddAssignment} onClick={addCurrentItem}><Plus size={17} />{view === 'plans' ? '新建周期计划' : '新建作业'}</button> : null}
               {showAddAssignment ? webActions.map(module => <module.Action key={module.id} onOpen={() => setActiveModuleId(module.id)} />) : null}
-              {!nativeChrome && showPlans ? <button className="button button-quiet" onClick={() => chooseView('plans')}><Repeat2 size={17} />管理周期计划</button> : null}
+              {!nativeChrome && showPlans && view !== 'plans' ? <button className="button button-quiet" onClick={() => chooseView('plans')}><Repeat2 size={17} />管理周期计划</button> : null}
               {syncModules.length ? <button className="button button-quiet" onClick={() => setImportInboxOpen(true)}><Inbox size={17} />导入待审核{pendingImportCount ? ` (${pendingImportCount})` : ''}</button> : null}
               {service.isCloud ? <button className="button button-quiet" onClick={() => void refresh().catch(error => setToast(errorText(error)))}>刷新数据</button> : null}
             </div> : null}
@@ -615,7 +616,7 @@ function App() {
             </> : <>
               <div className="assignment-list-controls">
               {!nativeChrome ? <div className="section-heading assignment-toolbar">
-                <select className="mobile-course-filter" aria-label="筛选课程" value={view === 'course' ? courseId : ''} onChange={event => event.target.value ? openCourse(event.target.value) : chooseView('all')}><option value="">全部课程</option>{semesterCourses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
+                {view === 'course' ? <select className="mobile-course-filter" aria-label="切换课程" value={courseId} onChange={event => event.target.value ? openCourse(event.target.value) : chooseView('all')}><option value="">全部课程</option>{semesterCourses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select> : null}
                 <div className="search-field"><Search size={16} aria-hidden="true" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索作业" aria-label="搜索作业" />{search ? <button className="search-clear" type="button" aria-label="清空搜索" onClick={event => { clearSearch(); event.currentTarget.parentElement?.querySelector('input')?.focus() }}><X size={15} aria-hidden="true" /></button> : null}</div>
               </div> : null}
               {!nativeChrome ? <div className="filter-tabs" aria-label="筛选作业状态">{(isMobile ? compactAssignmentFilters : assignmentFilters).map(({ id: key, name: label }) => <button aria-pressed={filter === key} className={filter === key ? 'active' : ''} onClick={() => selectFilter(key)} key={key}>{label}</button>)}

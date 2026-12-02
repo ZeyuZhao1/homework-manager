@@ -1,5 +1,5 @@
 .overview-content{margin-top:8px}
-.overview-summary{margin:0;color:var(--muted);font-size:14px;line-height:22px;font-variant-numeric:tabular-nums}
+.overview-summary{margin:0;color:color-mix(in srgb, var(--muted) 82%, var(--text));font-size:14px;line-height:22px;font-variant-numeric:tabular-nums}
 .overview-summary .is-overdue,.overview-queue-date.is-overdue{color:var(--red)}
 .overview-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:24px;padding:4px;border:1px solid var(--border);border-radius:15px;background:color-mix(in srgb,var(--surface) 52%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .overview-tabs button{min-width:0;min-height:44px;border:0;border-radius:11px;background:transparent;color:var(--muted);font-size:15px;font-weight:500}

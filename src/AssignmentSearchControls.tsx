@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Bookmark, Trash2 } from 'lucide-react'
 import type { Course, Semester } from './types'
 import { Modal, errorText } from './ui'
+import { DateInput } from './DateTimeField'
 import { readSavedViews, sameCriteria, savedViewLimit, storeSavedViews } from './assignmentSearch'
 import type { SavedAssignmentView, SearchCriteria, SearchScope } from './assignmentSearch'
 import './assignmentSearch.css'
@@ -48,7 +49,7 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
         const semester = event.target.value === 'all' ? 'all' : 'current'
         const course = criteria.course && (semester === 'all' || courses.some(item => item.id === criteria.course && item.semester_id === semesterId)) ? criteria.course : ''
         applyScope({ semester, course })
-      }}><option value="current">当前学期</option><option value="all">全部学期</option></select>
+      }}><option value="current">当前学期</option><option value="all">所有进行中的学期</option></select>
       <select aria-label="搜索课程范围" value={availableCourses.some(course => course.id === criteria.course) ? criteria.course : ''} onChange={event => applyScope({ course: event.target.value })}>
         <option value="">所有课程</option>
         {availableCourses.map(course => <option value={course.id} key={course.id}>{course.name}{criteria.semester === 'all' ? ` · ${semesterNames.get(course.semester_id) || ''}` : ''}</option>)}
@@ -56,8 +57,8 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
       <details className="assignment-search-dates">
         <summary>截止日期{criteria.from || criteria.to ? ' · 已选' : ''}</summary>
         <div className="assignment-search-date-fields">
-          <label>从<input type="date" value={criteria.from} max={criteria.to || undefined} onChange={event => applyScope({ from: event.target.value })} /></label>
-          <label>到<input type="date" value={criteria.to} min={criteria.from || undefined} onChange={event => applyScope({ to: event.target.value })} /></label>
+          <label>从<DateInput label="起始日期" type="date" value={criteria.from} max={criteria.to || undefined} onChange={from => applyScope({ from })} /></label>
+          <label>到<DateInput label="结束日期" type="date" value={criteria.to} min={criteria.from || undefined} onChange={to => applyScope({ to })} /></label>
           {criteria.from || criteria.to ? <button className="button button-quiet" type="button" onClick={() => applyScope({ from: '', to: '' })}>清除日期</button> : null}
           {criteria.from && criteria.to && criteria.from > criteria.to ? <small role="alert">起始日期应早于或等于结束日期。</small> : null}
         </div>

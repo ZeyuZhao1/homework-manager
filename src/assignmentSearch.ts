@@ -1,4 +1,5 @@
 import type { Assignment, Snapshot } from './types'
+import { deadlineDay } from './deadline.ts'
 
 export const assignmentFilters = [
   { id: 'open', name: '未提交' },
@@ -91,11 +92,8 @@ export function matchAssignment(assignment: Assignment, course: string, semester
   return [...labels].join('、')
 }
 
-export function matchesDueRange(due: string | null, from: string, to: string) {
+export function matchesDueRange(due: string | null, from: string, to: string, zone?: string) {
   if (!from && !to) return true
-  if (!due) return false
-  const date = new Date(due)
-  if (!Number.isFinite(date.getTime())) return false
-  const localDay = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-  return (!from || localDay >= from) && (!to || localDay <= to)
+  const day = due ? deadlineDay(due, zone) : ''
+  return !!day && (!from || day >= from) && (!to || day <= to)
 }

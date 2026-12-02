@@ -28,3 +28,14 @@ test('planned start edit retains unrelated fields and removes the schedule when 
   assert.deepEqual(withPlannedStart(fields, null), { chapter: '1' })
   assert.equal(getPlannedStart({ custom_fields: { [plannedStartField]: '2026-12-01' } }), null)
 })
+
+test('deadline range uses the assignment zone for offset timestamps and keeps date-only values', () => {
+  const instant = '2026-12-03T01:00:00Z'
+  const losAngeles = 'America/Los_Angeles'
+  assert.equal(matchesDueRange(instant, '2026-12-02', '2026-12-02', losAngeles), true)
+  assert.equal(matchesDueRange(instant, '2026-12-03', '2026-12-03', losAngeles), false)
+  assert.equal(matchesDueRange(instant, '2026-12-03', '2026-12-03'), true)
+  assert.equal(matchesDueRange('2026-12-02', '2026-12-02', '2026-12-02', losAngeles), true)
+  assert.equal(matchesDueRange('2026-12-02T17:00:00', '', '2026-12-02', losAngeles), true)
+  assert.equal(matchesDueRange('2026-03-08T06:55:00Z', '2026-03-07', '2026-03-07', losAngeles), true)
+})

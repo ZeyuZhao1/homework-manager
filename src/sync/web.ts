@@ -17,10 +17,38 @@ class RequestFailed extends Error {
   readonly status: number
   constructor(message: string, status: number) { super(message); this.status = status }
 }
+const serverErrorLabels = new Map([
+  ['Bootstrap unavailable', '无法初始化个人云端，请检查初始化密钥和服务配置'],
+  ['Already initialized', '个人云端已初始化，请使用设备配对或已绑定账号登录'],
+  ['Invalid device', '请输入有效的设备名称'],
+  ['Invalid code', '配对码格式无效'],
+  ['Pairing code unavailable', '配对码无效或已过期，请重新申请'],
+  ['Invalid pairing', '配对信息无效，请重新申请'],
+  ['At least one semester must remain', '至少需要保留一个学期'],
+  ['Desktop baseline upload is pending', '桌面端正在上传初始数据，请稍后重试'],
+  ['Invalid recurrence configuration', '周期计划设置无效，请检查安排和截止规则'],
+  ['Invalid recurrence action', '此周期作业无法执行所选操作，请刷新后重试'],
+  ['No uploaded content', '此附件尚未上传内容'],
+])
+const statusErrorLabels: Record<number, string> = {
+  400: '请求内容无效，请检查填写项',
+  403: '个人云端拒绝了此操作，请检查设备授权或服务配置',
+  404: '个人云端未找到请求的内容',
+  409: '个人云端的数据已变化，请刷新后重试',
+  413: '请求超出大小限制，请减少内容后重试',
+  429: '操作太频繁，请稍后重试',
+}
+function requestErrorLabel(status: number, error: unknown) {
+  const message = typeof error === 'string' ? error : ''
+  const translated = serverErrorLabels.get(message)
+  if (translated) return translated
+  if (/\p{Script=Han}/u.test(message)) return message
+  return statusErrorLabels[status] ?? (status >= 500 ? `个人云端暂时无法处理请求（HTTP ${status}），请稍后重试` : `个人云端请求失败（HTTP ${status}）`)
+}
 async function request<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${path}`, { method, credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) })
   if (response.status === 401) { window.dispatchEvent(new Event('homeworkbook:session-required')); throw new SessionRequired('请先授权此设备') }
-  if (!response.ok) { const result = await response.json().catch(() => ({})); throw new RequestFailed(typeof result.error === 'string' ? result.error : `请求失败 (${response.status})`, response.status) }
+  if (!response.ok) { const result = await response.json().catch(() => ({})); throw new RequestFailed(requestErrorLabel(response.status, result?.error), response.status) }
   return response.status === 204 ? undefined as T : response.json()
 }
 function entities(type: EntityType) { return state.entities.filter(row => row.entity_type === type && row.data !== null).map(row => ({ ...row.data, id: row.entity_id })) as (EntityData & { id: string })[] }

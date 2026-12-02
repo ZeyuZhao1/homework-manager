@@ -38,13 +38,13 @@ export function ProviderEditor({ initial, error, onClose, onSave }: { initial: P
       <label className="form-field">类型<select value={item.kind} onChange={e => chooseKind(e.target.value)}>
         {Object.entries(providerPresets).map(([kind, { label }]) => <option key={kind} value={kind}>{label}</option>)}
       </select></label>
-      <label className="form-field span-2">API Base URL<input value={item.base_url} onChange={e => setItem({ ...item, base_url: e.target.value })} placeholder="https://…/v1" /></label>
+      <label className="form-field span-2">API 地址<input value={item.base_url} onChange={e => setItem({ ...item, base_url: e.target.value })} placeholder="https://…/v1" /></label>
       <label className="form-field">模型名称<input value={item.model} onChange={e => setItem({ ...item, model: e.target.value })} placeholder={preset.model || '填写模型 ID'} /></label>
       {assignmentImportService.isDesktop || assignmentImportService.isCloud
-        ? <label className="form-field">API Key <small aria-live="polite">{keyHint}</small>
+        ? <label className="form-field">API 密钥 <small aria-live="polite">{keyHint}</small>
           <input type="password" value={item.api_key} onChange={e => setItem({ ...item, api_key: e.target.value })} autoComplete="new-password" spellCheck={false} maxLength={4096} placeholder={assignmentImportService.isDesktop ? '仅保存到系统安全凭据存储' : '加密保存到个人云端，不会回显'} />
         </label>
-        : <p className="helper-text">浏览器演示只保存服务商资料，不接收 API Key。</p>}
+        : <p className="helper-text">浏览器演示只保存服务商资料，不接收 API 密钥。</p>}
     </div>
     <div className="provider-info"><ShieldCheck size={18} /><span>{preset.hint} {preset.docs
       ? <button className="text-link" onClick={() => { setDocsError(''); void service.openUrl(preset.docs).catch(e => setDocsError(errorText(e))) }}>官方文档</button>

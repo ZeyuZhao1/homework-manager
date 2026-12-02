@@ -58,7 +58,7 @@ button { touch-action: manipulation; }
 .filter-tabs { gap: 0; }
 .filter-tabs button { padding-inline: 12px; min-height: 44px; }
 .overview-queue h2 { font-size: 14px; line-height: 20px; font-weight: 600; }
-.overview-queue-status.is-todo { background: var(--surface-2); color: var(--muted); }
+.overview-queue-status.is-todo { background: var(--surface-2); color: color-mix(in srgb, var(--muted) 82%, var(--text)); }
 .overview-tabs button { font-size: 14px; }
 .overview-queue-item { align-items: start; padding-block: 15px; }
 .overview-queue-arrow { align-self: center; }
@@ -273,4 +273,8 @@ button { touch-action: manipulation; }
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
+}
+
+.app-shell:has([aria-modal="true"]:not(.mobile-detail-screen, .compact-assignment-inspector)) > .toast {
+  visibility: hidden;
 }

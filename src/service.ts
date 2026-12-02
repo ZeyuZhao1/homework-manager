@@ -236,7 +236,7 @@ const localService = {
     const event = previewState.renames.find(x => x.id === id); if (!event) return
     previewState.files = previewState.files.map(x => x.id === event.file_id ? { ...x, path: event.old_path } : x); event.undone_at = new Date().toISOString(); trackPreview(event.file_id,'rename_undone',event.old_path,undefined,`撤回名称：${event.new_path}`); persist()
   },
-  async pickFiles(defaultPath?: string): Promise<string[]> { if (!desktop) return []; const picked = await open({ multiple: true, directory: false, defaultPath }); return picked ? (Array.isArray(picked) ? picked : [picked]) : [] },
+  async pickFiles(defaultPath?: string): Promise<string[]> { if (!desktop) return []; const picked = await open({ title: '选择作业文件', multiple: true, directory: false, defaultPath }); return picked ? (Array.isArray(picked) ? picked : [picked]) : [] },
   async previewBatchRelink(directory: string, fileIds: string[]): Promise<BatchRelinkPreview> {
     if (!desktop) throw new Error('批量修复失效附件需要桌面应用')
     return invoke('preview_batch_relink', { directory, fileIds })
@@ -272,9 +272,9 @@ const localService = {
     if (!desktop) return { settings: { on_start: false, due_minutes: null, show_title: false }, mode: 'preview', permission: 'not_required', scheduled: 0 }
     return invoke('refresh_assignment_reminders')
   },
-  async pickDirectory(): Promise<string | null> { if (!desktop) return null; const picked = await open({ directory: true, multiple: false }); return typeof picked === 'string' ? picked : null },
-  async pickBackupSave(): Promise<string | null> { if (!desktop) return null; return save({ defaultPath: 'homework-backup.db', filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }) },
-  async pickBackupOpen(): Promise<string | null> { if (!desktop) return null; const picked = await open({ multiple: false, filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }); return typeof picked === 'string' ? picked : null },
+  async pickDirectory(): Promise<string | null> { if (!desktop) return null; const picked = await open({ title: '选择文件夹', directory: true, multiple: false }); return typeof picked === 'string' ? picked : null },
+  async pickBackupSave(): Promise<string | null> { if (!desktop) return null; return save({ title: '导出作业簿备份', defaultPath: 'homework-backup.db', filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }) },
+  async pickBackupOpen(): Promise<string | null> { if (!desktop) return null; const picked = await open({ title: '选择要恢复的作业簿备份', multiple: false, filters: [{ name: 'SQLite 数据库', extensions: ['db'] }] }); return typeof picked === 'string' ? picked : null },
   async backup(path: string) { if (desktop) return invoke<void>('backup_database', { path }) },
   async previewRestore(path: string) {
     if (!desktop) throw new Error('数据库恢复需要桌面应用')

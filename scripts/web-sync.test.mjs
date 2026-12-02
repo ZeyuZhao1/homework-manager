@@ -355,3 +355,14 @@ test('web attachment batch writes links and audit together and skips an already 
   assert.equal(writes.length, 1)
   assert.deepEqual(writes[0].map(change => change.entity_type), ['link', 'history', 'link', 'history'])
 })
+
+test('browser displays localized cloud errors while preserving status and Chinese details', async t => {
+  const { webSync } = await fixture(t)
+  let reply = { error: 'Bootstrap unavailable', status: 403 }
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: reply.error }, { status: reply.status }))
+  await assert.rejects(webSync.request('/bootstrap', {}), { status: 403, message: /检查初始化密钥/ })
+  reply = { error: 'Request failed', status: 503 }
+  await assert.rejects(webSync.request('/health'), { status: 503, message: /个人云端暂时无法处理请求/ })
+  reply = { error: '请先配置识别模型。', status: 400 }
+  await assert.rejects(webSync.request('/ai/analyze', {}), { status: 400, message: '请先配置识别模型。' })
+})

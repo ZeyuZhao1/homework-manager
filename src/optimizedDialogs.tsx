@@ -9,7 +9,6 @@ import { attachmentName, isCloudReference, isDriveReference } from './filePresen
 import { roleLabels, statusLabels } from './types'
 import type { Assignment, Course, DirectoryEntry, FileAsset, FileLink, FileRole, NamingInput, RenamePreview, Snapshot, Status } from './types'
 import { errorText, fileName, InlineError, Modal, useDialogFocus } from './ui'
-import './assignmentEditor.css'
 import { getPlannedStart, plannedStartField, withPlannedStart } from './reminders'
 import { useCourseTemplate } from './courseReuseModel'
 
@@ -83,7 +82,7 @@ export function AssignmentEditor({ initial, courses, semesterNames, recentValues
   return <Modal title={item.id ? '编辑作业' : '新建作业'} onClose={close} closeDisabled={busy} wide footer={<><button className="button button-quiet" disabled={busy} onClick={close}>取消</button><button className="button button-primary" disabled={!item.title.trim() || !item.course_id || busy || templateLoading} onClick={save}>{busy ? '保存中…' : '保存作业'}</button></>}>
     <fieldset className="assignment-editor dialog-fields" disabled={busy}>
       <div className="form-grid">
-        <div className="span-2"><RecentInput initialFocus label="作业标题" value={item.title} onChange={title => update({ title })} suggestions={recentValues.title || []} placeholder="例如：Problem Set 3" /></div>
+        <div className="span-2"><RecentInput initialFocus label="作业标题" value={item.title} onChange={title => update({ title })} suggestions={recentValues.title || []} placeholder="例如：第 3 次习题" /></div>
         <label className="form-field">课程<select value={item.course_id} onChange={e => update({ course_id: e.target.value })}><option value="">选择课程</option>{courses.map(c => <option key={c.id} value={c.id}>{[c.name, c.code, semesterNames.get(c.semester_id)].filter(Boolean).join(' · ')}</option>)}</select></label>
         <DateTimeField label="截止时间" value={item.due_at} onChange={due_at => update({ due_at })} />
         <label className="form-field">截止时区<input value={zone} onChange={event => setZone(event.target.value)} list="assignment-time-zones" /><datalist id="assignment-time-zones">{['Asia/Shanghai', 'Asia/Tokyo', 'America/Los_Angeles', 'America/New_York', 'Europe/London', 'UTC'].map(zone => <option key={zone} value={zone} />)}</datalist></label>
