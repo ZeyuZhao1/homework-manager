@@ -5,7 +5,7 @@ import { buildActionQueue, formatActionDeadline } from '../src/actionQueue.ts'
 const assignment = (id, status, due_at, title = id) => ({ id, status, due_at, title, course_id: 'course', source_name: '', source_text: '' })
 const courses = [{ id: 'course', name: '数学' }]
 const groups = [{ id: 'series', title: '每周练习', assignment_ids: ['first', 'second', 'first'] }]
-const now = new Date(2026, 10, 4, 12).getTime()
+const now = Date.parse('2026-11-04T12:00:00+08:00')
 
 test('counts concrete unsubmitted assignments once, including each recurring child', () => {
   const first = assignment('first', 'todo', '2026-11-03T18:00:00')
