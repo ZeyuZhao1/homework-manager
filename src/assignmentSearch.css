@@ -2,11 +2,34 @@
 .assignment-search-row, .assignment-search-date-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .assignment-search-row > select { min-width: 0; max-width: min(100%, 220px); }
 .assignment-search-row > select, .assignment-search-row .button, .assignment-search-dates summary { min-height: 34px; }
-.assignment-search-dates summary { display: list-item; box-sizing: border-box; cursor: pointer; padding: 6px 8px; color: var(--text); }
+.assignment-search-dates summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  list-style: none;
+  cursor: pointer;
+}
+.assignment-search-dates summary::-webkit-details-marker { display: none; }
+.assignment-search-dates summary:hover { background: var(--hover); }
+.assignment-search-dates[open] { flex-basis: 100%; }
+.assignment-search-dates[open] summary svg { transform: rotate(180deg); }
 .assignment-search-date-fields { padding: 6px 0; }
 .assignment-search-date-fields label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .assignment-search-date-fields .date-time-control { width: 144px; padding-inline: 10px; gap: 6px; }
 .assignment-search-match { display: block; color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
+  .assignment-search-options > .assignment-search-row:first-child {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .assignment-search-row > select { width: 100%; max-width: 100%; }
+  .assignment-search-dates { grid-column: 1 / -1; }
   .assignment-search-row > select, .assignment-search-row .button, .assignment-search-dates summary { min-height: 44px; }
 }

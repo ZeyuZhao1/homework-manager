@@ -9,6 +9,9 @@ import type { DriveFileInfo } from './drive/types'
 import type { BatchRelinkPreview, BatchRelinkSelection } from './BatchRelinkDialog'
 import type { ApplySemesterReuse, CourseTemplate, SemesterReusePreview, SemesterReuseResult } from './courseReuseModel'
 import type { ReminderResult, ReminderSettings } from './reminders'
+import { attachmentName, isCloudReference, isDriveReference } from './filePresentation'
+import { requirements, requirementFields } from './assignmentWorkflow'
+import type { CheckpointInput, CheckedFile, RevisionInput, SubmissionInput, Workflow } from './assignmentWorkflow'
 
 const desktop = isTauri()
 const root = 'D:\\share\\University\\Year 1 Fall'
@@ -19,7 +22,8 @@ const previewAssignments: Assignment[] = [
   { id: 'sample-2', course_id: previewCourses[1].id, title: '第 4 次作业：多元函数', description: '教材第 84 页第 3–6 题', due_at: '2026-09-27T23:59:00', status: 'todo', submission_label: '课程平台', submission_url: '', submission_notes: '', source_name: '', source_text: '', created_at: '', updated_at: '', custom_fields: {} },
   { id: 'sample-3', course_id: previewCourses[1].id, title: '习题课练习 2', description: '', due_at: '2026-09-18T18:00:00', status: 'done', submission_label: '邮件', submission_url: '', submission_notes: '', source_name: '', source_text: '', created_at: '', updated_at: '', custom_fields: {} },
 ]
-let previewState: Snapshot = {
+type PreviewSnapshot = Snapshot & { workflows?: Record<string, Workflow> }
+let previewState: PreviewSnapshot = {
   semesters: [{ id: semesterId, name: '2026 秋季', source_root: root }], courses: previewCourses, assignments: previewAssignments,
   files: [
     { id: 'sample-file-1', path: `${root}\\Calculus\\03-problems\\homework\\calextra 2026 Fall.pdf`, missing: false },
@@ -32,13 +36,48 @@ let previewState: Snapshot = {
   module_file_links: [], common_files: [], renames: [], file_history: [], settings: { theme: 'light', naming_template: '{course_code}-{material}-hw-{scope}' }, recent_values: {},
 }
 
-try { const saved = localStorage.getItem('homeworkbook-preview'); if (saved) previewState = JSON.parse(saved) as Snapshot; previewState.recent_values ||= {}; previewState.common_files ||= []; previewState.module_file_links ||= []; previewState.file_history ||= []; previewState.assignments.forEach(a => { a.custom_fields ||= {} }); if (['{course}-{assignment}-{role}-v{version}','{course_code}-{material}-hw-{sections}'].includes(previewState.settings.naming_template)) previewState.settings.naming_template = '{course_code}-{material}-hw-{scope}' } catch { /* preview data is disposable */ }
+try { const saved = localStorage.getItem('homeworkbook-preview'); if (saved) previewState = JSON.parse(saved) as PreviewSnapshot; previewState.recent_values ||= {}; previewState.common_files ||= []; previewState.module_file_links ||= []; previewState.file_history ||= []; previewState.assignments.forEach(a => { a.custom_fields ||= {} }); if (['{course}-{assignment}-{role}-v{version}','{course_code}-{material}-hw-{sections}'].includes(previewState.settings.naming_template)) previewState.settings.naming_template = '{course_code}-{material}-hw-{scope}' } catch { /* preview data is disposable */ }
 function persist() { localStorage.setItem('homeworkbook-preview', JSON.stringify(previewState)) }
-function clone(): Snapshot { return structuredClone(previewState) }
+function clone(): Snapshot {
+  const { workflows: _workflows, ...snapshot } = previewState
+  return structuredClone(snapshot)
+}
 function newId() { return crypto.randomUUID() }
 const previewModuleKey = (moduleId: string) => `homeworkbook-preview-module-${moduleId}`
 function trackPreview(fileId: string, eventType: FileHistoryEvent['event_type'], path: string, link?: Partial<FileLink>, details = '') {
   previewState.file_history.unshift({ id:newId(), file_id:fileId, link_id:link?.id || '', assignment_id:link?.assignment_id || '', assignment_title:previewState.assignments.find(a => a.id === link?.assignment_id)?.title || '', event_type:eventType, path, details, file_size:null, modified_at_ms:null, occurred_at:new Date().toISOString() })
+}
+
+function previewAssignment(id: string) {
+  if (webSync.isCloud) throw new Error('作业交付与续做记录需要桌面应用')
+  const assignment = previewState.assignments.find(row => row.id === id)
+  if (!assignment) throw new Error('作业已不存在')
+  return assignment
+}
+
+function previewAttachment(assignmentId: string, linkId: string) {
+  const link = previewState.links.find(row => row.id === linkId && row.assignment_id === assignmentId)
+  const file = previewState.files.find(row => row.id === link?.file_id)
+  if (!file) throw new Error('此文件已不再关联到该作业')
+  return file
+}
+
+function previewWorkflow(id: string): Workflow {
+  const workflow = structuredClone(previewState.workflows?.[id] ?? { checkpoint: null, activity: [] })
+  if (workflow.checkpoint?.link_id && !previewState.links.some(link => link.assignment_id === id && link.id === workflow.checkpoint?.link_id)) {
+    workflow.checkpoint.link_id = null
+  }
+  return workflow
+}
+
+function storePreviewWorkflow(assignment: Assignment, workflow: Workflow) {
+  const next = {
+    ...previewState,
+    assignments: previewState.assignments.map(row => row.id === assignment.id ? assignment : row),
+    workflows: { ...previewState.workflows, [assignment.id]: workflow },
+  }
+  localStorage.setItem('homeworkbook-preview', JSON.stringify(next))
+  previewState = next
 }
 
 export type MacosContentControl = {
@@ -286,7 +325,52 @@ const localService = {
     return invoke<string>('restore_database', { token })
   },
   async compactDatabase() { if (desktop) return invoke<void>('compact_database') },
-  async openFile(fileId: string, linkId?: string): Promise<OpenFileResult> { if (desktop) return invoke<OpenFileResult>('open_file', { fileId, linkId:linkId || null }); return { used_module:false, location_applied:false, warning:null } },
+  async readAssignmentWorkflow(assignmentId: string): Promise<Workflow> {
+    if (desktop) return invoke('read_assignment_workflow', { assignmentId })
+    previewAssignment(assignmentId)
+    return previewWorkflow(assignmentId)
+  },
+  async saveAssignmentCheckpoint(assignmentId: string, input: CheckpointInput | null): Promise<void> {
+    if (desktop) return invoke('save_assignment_checkpoint', { assignmentId, input })
+    const assignment = previewAssignment(assignmentId)
+    const workflow = previewWorkflow(assignmentId)
+    const file = input?.link_id ? previewAttachment(assignmentId, input.link_id) : undefined
+    if (input && (!input.note.trim() || input.page.trim() && !file)) throw new Error('请填写下一步，并为页码选择附件')
+    workflow.checkpoint = input ? { ...input, note: input.note.trim(), page: input.page.trim(), file_name: file ? attachmentName(file) : '', saved_at: new Date().toISOString() } : null
+    storePreviewWorkflow(assignment, workflow)
+  },
+  async inspectAssignmentSubmission(assignmentId: string, linkId: string): Promise<CheckedFile> {
+    if (desktop) return invoke('inspect_assignment_submission', { assignmentId, linkId })
+    previewAssignment(assignmentId)
+    const file = previewAttachment(assignmentId, linkId)
+    if (file.missing || isCloudReference(file.path) || isDriveReference(file)) throw new Error('文件检查需要本机可读的附件')
+    return { link_id: linkId, file_id: file.id, name: attachmentName(file), bytes: 0, sha256: null }
+  },
+  async recordAssignmentSubmission(assignmentId: string, input: SubmissionInput): Promise<void> {
+    if (desktop) return invoke('record_assignment_submission', { assignmentId, input })
+    const assignment = previewAssignment(assignmentId)
+    if (input.file) {
+      const current = await localService.inspectAssignmentSubmission(assignmentId, input.file.link_id)
+      if (current.file_id !== input.file.file_id || current.name !== input.file.name) throw new Error('文件版本已变化，请重新检查再保存')
+    }
+    const workflow = previewWorkflow(assignmentId)
+    const saved_at = new Date().toISOString()
+    workflow.activity.unshift({ kind: 'submission', saved_at, file: input.file, destination: assignment.submission_label, receipt: input.receipt.trim(), confirmed: input.mark_submitted })
+    storePreviewWorkflow(input.mark_submitted ? { ...assignment, status: 'submitted', updated_at: saved_at } : assignment, workflow)
+  },
+  async applyAssignmentRevision(assignmentId: string, input: RevisionInput): Promise<void> {
+    if (desktop) return invoke('apply_assignment_revision', { assignmentId, input })
+    const assignment = previewAssignment(assignmentId)
+    const before = requirements(assignment)
+    if ([...requirementFields.map(([field]) => field), 'deadline_zone' as const].some(field => before[field] !== input.before[field])) throw new Error('作业要求已变化，请关闭后重新检查修订')
+    if (!input.announcement.trim() || input.after.deadline_zone !== before.deadline_zone) throw new Error('公告原文或截止时区无效')
+    const workflow = previewWorkflow(assignmentId)
+    const saved_at = new Date().toISOString()
+    const { description, due_at, submission_notes, submission_url } = input.after
+    workflow.activity.unshift({ kind: 'revision', saved_at, announcement: input.announcement.trim(), before, after: input.after })
+    storePreviewWorkflow({ ...assignment, description, due_at, submission_notes, submission_url, updated_at: saved_at }, workflow)
+  },
+  async openFile(fileId: string, linkId?: string, resumePage?: string): Promise<OpenFileResult> { if (desktop) return invoke<OpenFileResult>('open_file', { fileId, linkId:linkId || null, resumePage: resumePage || null }); return { used_module:false, location_applied:false, warning:null } },
   async openFileDirectory(fileId: string): Promise<void> { if (!desktop) throw new Error('请在桌面应用中打开所在文件夹'); return invoke<void>('open_file_directory', { fileId }) },
   async invokeModule<T>(moduleId: string, capability: string, input: unknown): Promise<T> { if (!desktop) throw new Error('浏览器预览不运行本地模块'); return invoke<T>('invoke_module', { moduleId, capability, input }) },
   async previewAssignmentImport(moduleId: string, snapshot: RemoteSnapshot): Promise<ImportPreview> { if (!desktop) throw new Error('浏览器预览不运行本地模块'); return invoke<ImportPreview>('preview_assignment_import', { moduleId, snapshot }) },

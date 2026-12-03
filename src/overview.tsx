@@ -10,6 +10,12 @@ import { CalendarBoundary } from './extensions/calendar/CalendarBoundary'
 import { setTodoLayout, useCalendarEnabled, useTodoLayout } from './extensions/calendar/preferences'
 import './overview.css'
 
+const queueTabs: ReadonlyArray<{ id: ActionTab; label: string; empty: string }> = [
+  { id: 'items', label: '所有作业', empty: '暂无未提交的作业' },
+  { id: 'handling', label: '需要处理', empty: '暂无需要处理的作业' },
+  { id: 'done', label: '待提交', empty: '暂无待提交的作业' },
+]
+
 const CalendarView = lazy(() => import('./extensions/calendar/CalendarView').then(module => ({ default: module.CalendarView })))
 
 export type OverviewFilter = 'overdue' | 'today' | 'week' | 'done' | 'all'
@@ -27,7 +33,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
   const layout = useTodoLayout()
   const [layoutError, setLayoutError] = useState('')
   const [now, setNow] = useState(() => Date.now())
-  const [tab, setTab] = useState<ActionTab>('handling')
+  const [tab, setTab] = useState<ActionTab>('items')
   const [visibleCount, setVisibleCount] = useState(50)
   const bodyRef = useRef<HTMLDivElement>(null)
   const chooseTab = (next: ActionTab) => {
@@ -47,16 +53,15 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
     <div className="overview-controls" data-native-fixed>
       <div className="overview-meta">
         <div className="overview-summary">
-          <span>{queue.items.length} 项未提交</span>
+          <span><strong>{queue.items.length}</strong> 项未提交</span>
           {queue.overdueCount ? <button className="text-link is-overdue" onClick={() => onViewAll('overdue')}>{queue.overdueCount} 项逾期</button> : null}
           <button className="text-link" onClick={() => onViewAll('today')}>今日截止</button>
         </div>
-        <div className="overview-all"><button type="button" aria-label="查看全部作业" data-native-control="overview-all" data-native-symbol="chevron.right" onClick={() => onViewAll('all')}>全部作业 <ChevronRight size={16} aria-hidden="true" /></button></div>
+        <div className="overview-all"><button type="button" aria-label="查看完整作业列表" data-native-control="overview-all" data-native-symbol="chevron.right" onClick={() => onViewAll('all')}>作业列表 <ChevronRight size={16} aria-hidden="true" /></button></div>
       </div>
       <div className="overview-selectors">
         <div className="overview-tabs" role="group" aria-label="筛选待办" data-native-control="overview-tabs">
-          <button type="button" className={tab === 'handling' ? 'active' : ''} aria-pressed={tab === 'handling'} onClick={() => chooseTab('handling')}>需要处理</button>
-          <button type="button" className={tab === 'done' ? 'active' : ''} aria-pressed={tab === 'done'} onClick={() => chooseTab('done')}>待提交{queue.done.length > 0 ? <span>{queue.done.length}</span> : null}</button>
+          {queueTabs.map(({ id, label }) => <button type="button" key={id} className={tab === id ? 'active' : ''} aria-pressed={tab === id} onClick={() => chooseTab(id)}>{label}</button>)}
         </div>
         {calendarEnabled ? <div className="overview-layout" role="group" aria-label="待办视图" data-native-control="overview-layout">
           {([['list', '清单'], ['calendar', '日历']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={layout === key} className={layout === key ? 'active' : ''} onClick={() => chooseLayout(key)}>{label}</button>)}
@@ -66,13 +71,16 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
     </div>
     <div className="overview-body" ref={bodyRef} data-native-scroll-under>
       {calendarEnabled && layout === 'calendar' ? <CalendarBoundary onFallback={() => chooseLayout('list')}><Suspense fallback={<p className="overview-queue-empty" role="status">正在打开日历…</p>}><CalendarView filterKey={tab} items={visible} now={now} onOpenAssignment={onOpenAssignment} /></Suspense></CalendarBoundary> : <section className="overview-queue" aria-labelledby="overview-queue-title">
-        <h2 id="overview-queue-title">按截止时间</h2>
+        <div className="overview-queue-heading">
+          <h2 id="overview-queue-title">按截止时间</h2>
+          {tab !== 'items' ? <span role="status">{visible.length} 项</span> : null}
+        </div>
         {visible.length ? <div className="overview-queue-list">{visible.slice(0, visibleCount).map(({ assignment, course, series, overdue }) =>
-          <button type="button" className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={() => onOpenAssignment(assignment.id)}>
+          <button type="button" aria-current={selectedId === assignment.id || undefined} className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={() => onOpenAssignment(assignment.id)}>
             <span className="overview-queue-main"><strong>{assignment.title}</strong><span className="overview-queue-meta">{course}{series ? ` · ${series}` : ''}</span></span>
             <span className="overview-queue-aside"><span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>{formatActionDeadline(assignment.due_at, now, deadlineZone(assignment))}</span><span className={`overview-queue-status is-${assignment.status}`}>{statusLabels[assignment.status]}</span>{overdue ? <span className="overview-queue-status is-overdue">已逾期</span> : null}</span>
             <ChevronRight className="overview-queue-arrow" size={18} aria-hidden="true" />
-          </button>)}</div> : <div className="overview-queue-empty"><ListTodo size={22} aria-hidden="true" /><p>{tab === 'handling' ? '暂无需要处理的作业' : '暂无待提交的作业'}</p></div>}
+          </button>)}</div> : <div className="overview-queue-empty"><ListTodo size={22} aria-hidden="true" /><p>{queueTabs.find(option => option.id === tab)?.empty}</p></div>}
         {visible.length > visibleCount ? <div className="overview-more"><span>已显示 {visibleCount} / {visible.length} 项</span><button className="button button-quiet" onClick={() => setVisibleCount(count => count + 50)}>显示更多</button></div> : null}
       </section>}
     </div>

@@ -27,7 +27,7 @@ def verify_startup(executable, profile, version):
                 while time.monotonic() < deadline and app.poll() is None:
                     if database.exists():
                         with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as conn:
-                            if conn.execute('PRAGMA user_version').fetchone()[0] == 9:
+                            if conn.execute('PRAGMA user_version').fetchone()[0] == 10:
                                 assert conn.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
                                 if version is not None:
                                     assert conn.execute("SELECT name FROM semesters WHERE id='smoke-test'").fetchone() == ('Sample Semester',)
@@ -61,7 +61,7 @@ def main():
         subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, dmg], check=True)
         try:
             executable = mount / '作业簿.app/Contents/MacOS/homework-manager'
-            for version in (None, 8, 9, 99):
+            for version in (None, 8, 9, 10, 99):
                 verify_startup(executable, root / f'schema-{version}', version)
         finally:
             subprocess.run(['hdiutil', 'detach', mount], check=True)

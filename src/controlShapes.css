@@ -1,13 +1,66 @@
-/* Keep selection and search surfaces consistent across the main app and modules. */
-#root select,
+/* Use the same field surface and indicator across the app and installed modules. */
 #root .search-field,
 #root input[type="search"],
 #root .recent-toggle {
   border-radius: 999px;
 }
 
-/* The search icon and input share one surface; the input must not obscure it. */
 #root .search-field input {
   background: transparent;
   border-radius: inherit;
+}
+
+:is(#root, body) select:where(:not([multiple], [size], [data-native-installed], .semester-row select, .mobile-semester select, .mobile-filter-more select)) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-inline-end: 30px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 51%), linear-gradient(135deg, currentColor 50%, transparent 51%);
+  background-size: 5px 5px;
+  background-position: right 15px center, right 10px center;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
+
+#root .search-field:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 25%, transparent);
+}
+
+:where(.app-shell:not([data-native-workspace])) .detail-actions .detail-menu,
+.assignment-search-row > select {
+  min-height: 36px;
+  padding-inline-start: 12px;
+  border: 1px solid var(--field-border);
+  border-radius: 9px;
+  background-color: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+
+:where(.app-shell:not([data-native-workspace])) .detail-actions .status-select {
+  min-height: 36px;
+  max-width: 100%;
+}
+
+@media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
+  .app-shell[data-view] .assignment-search-row > select,
+  .mobile-detail-screen .detail-actions > .detail-menu {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .app-shell[data-view="files"] .file-page-toolbar > select {
+    min-height: 44px;
+    padding-inline: 12px 30px;
+    border: 1px solid var(--field-border);
+    border-radius: 9px;
+    background-color: var(--surface);
+  }
+}
+
+@media (forced-colors: active) {
+  :is(#root, body) select:where(:not([multiple], [size], [data-native-installed], .semester-row select, .mobile-semester select, .mobile-filter-more select)) {
+    appearance: auto;
+    padding-inline-end: 8px;
+    background-image: none;
+  }
 }

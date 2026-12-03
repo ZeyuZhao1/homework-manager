@@ -12,7 +12,7 @@ test('counts concrete unsubmitted assignments once, including each recurring chi
   const second = assignment('second', 'doing', '2026-11-05T18:00:00')
   const ready = assignment('ready', 'done', '2026-11-02T18:00:00')
   const queue = buildActionQueue([first, second, first, ready, assignment('submitted', 'submitted', '2026-11-01T18:00:00')], groups, courses, now)
-  assert.equal(queue.items.length, 3)
+  assert.deepEqual(queue.items.map(item => item.assignment.id), ['ready', 'first', 'second'])
   assert.equal(queue.overdueCount, 2)
   assert.deepEqual(queue.handling.map(item => item.assignment.id), ['first', 'second'])
   assert.deepEqual(queue.done.map(item => item.assignment.id), ['ready'])

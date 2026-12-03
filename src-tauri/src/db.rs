@@ -159,7 +159,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<AppState, String> {
     let path = data_dir.join("homework.db");
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
     let schema_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if schema_version > 9 { return Err("数据库由较新版本创建，请升级应用".into()); }
+    if schema_version > crate::assignment_workflow::SCHEMA_VERSION { return Err("数据库由较新版本创建，请升级应用".into()); }
     conn.execute_batch(
         "PRAGMA foreign_keys=ON;
          PRAGMA journal_mode=WAL;
@@ -214,6 +214,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<AppState, String> {
     prune_unused_files(&conn)?;
     crate::modules::initialize(&conn, &data_dir)?;
     crate::sync::migrate(&conn)?;
+    crate::assignment_workflow::migrate(&conn)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     crate::course_paths::migrate(&tx)?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -546,12 +547,16 @@ pub fn set_assignment_status(state: State<'_, AppState>, id: String, status: Str
 }
 
 fn update_assignment_status(conn: &mut Connection, id: &str, status: &str) -> Result<(), String> {
-    if !["todo", "doing", "done", "submitted"].contains(&status) { return Err("无效的作业状态".into()); }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    write_assignment_status(&tx, id, status)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub(crate) fn write_assignment_status(tx: &rusqlite::Transaction<'_>, id: &str, status: &str) -> Result<(), String> {
+    if !["todo", "doing", "done", "submitted"].contains(&status) { return Err("无效的作业状态".into()); }
     let changed = tx.execute("UPDATE assignments SET status=?2,updated_at=?3 WHERE id=?1", params![id, status, now()]).map_err(|e| e.to_string())?;
     if changed == 0 { return Err("作业已不存在".into()); }
-    crate::modules::assignment_saved(&tx, id)?;
-    tx.commit().map_err(|e| e.to_string())
+    crate::modules::assignment_saved(tx, id)
 }
 
 #[derive(Debug, Deserialize)]
@@ -750,7 +755,7 @@ fn stage_restore(path: &str) -> Result<PreparedRestore, String> {
     let check: String = source.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     if check != "ok" { return Err("备份数据库完整性检查失败".into()); }
     let version: i64 = source.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if !(1..=9).contains(&version) { return Err("备份数据库版本不兼容".into()); }
+    if !(1..=crate::assignment_workflow::SCHEMA_VERSION).contains(&version) { return Err("备份数据库版本不兼容".into()); }
     validate_restore_schema(&source)?;
     let stage = RestoreStage(std::env::temp_dir().join(format!("homeworkbook-restore-{}",Uuid::new_v4())));
     let mut directory = std::fs::DirBuilder::new();
@@ -781,6 +786,7 @@ fn stage_restore(path: &str) -> Result<PreparedRestore, String> {
     crate::modules::initialize(&staged,&stage.0)?;
     create_history_indexes(&staged)?;
     crate::sync::migrate(&staged)?;
+    crate::assignment_workflow::migrate(&staged)?;
     let tx = staged.unchecked_transaction().map_err(|e| e.to_string())?;
     crate::course_paths::migrate(&tx)?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -998,7 +1004,7 @@ mod tests {
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='f'",[],|r|r.get::<_,String>(0)).unwrap(),crate::files::normal_path(&notes));
         restore_impl(&mut conn,backup.to_str().unwrap()).unwrap();
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='f'",[],|r|r.get::<_,String>(0)).unwrap(),reference);
-        assert_eq!(conn.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),9);
+        assert_eq!(conn.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),10);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1064,12 +1070,21 @@ mod tests {
         assert_eq!(field,"第 3 周");
         assert_eq!(common,"textbook");
         let version: i64 = conn.query_row("PRAGMA user_version",[],|row|row.get(0)).unwrap();
-        assert_eq!(version,9);
+        assert_eq!(version,10);
+        conn.execute_batch(
+            "INSERT INTO assignment_checkpoints VALUES ('a',NULL,'','','检查第 3 题','now');
+            INSERT INTO assignment_activity VALUES ('receipt','a','{\"kind\":\"submission\",\"saved_at\":\"now\",\"destination\":\"\",\"file\":null,\"receipt\":\"回执\",\"confirmed\":true}');",
+        ).unwrap();
         conn.execute("INSERT INTO file_assets(id,path) VALUES('gdrive-abcdefghij_123','gdrive:abcdefghij_123')",[]).unwrap();
         conn.execute("INSERT INTO sync_files(id,name,mime,drive_id,drive_resource_key,drive_unavailable) VALUES('gdrive-abcdefghij_123','Notes','application/pdf','abcdefghij_123','key_123',1)",[]).unwrap();
         backup_impl(&conn,backup_path.to_str().unwrap()).unwrap();
-        conn.execute("DELETE FROM sync_files WHERE id='gdrive-abcdefghij_123'",[]).unwrap();
+        conn.execute_batch("DELETE FROM sync_files WHERE id='gdrive-abcdefghij_123'; DELETE FROM assignment_checkpoints; DELETE FROM assignment_activity;").unwrap();
         restore_impl(&mut conn,backup_path.to_str().unwrap()).unwrap();
+        let workflow_row: (String, i64) = conn.query_row(
+            "SELECT note,(SELECT count(*) FROM assignment_activity WHERE assignment_id='a') FROM assignment_checkpoints WHERE assignment_id='a'",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(workflow_row, ("检查第 3 题".into(), 1));
         let drive: (String,String,bool) = conn.query_row("SELECT drive_id,drive_resource_key,drive_unavailable FROM sync_files WHERE id='gdrive-abcdefghij_123'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(drive,("abcdefghij_123".into(),"key_123".into(),true));
         let import_tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('assignment_import_course_map','assignment_import_links','assignment_import_ignored')",[],|row|row.get(0)).unwrap();

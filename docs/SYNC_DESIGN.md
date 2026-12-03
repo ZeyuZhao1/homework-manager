@@ -16,6 +16,7 @@ Desktop clients check `capabilities.course_paths` in `GET /api/health`. Older se
 - Semester archive is an optional field on semester entities. The desktop filters that field for older Workers and reconciles the local flag against the shadow when support becomes available. Archived semesters pause recurring generation.
 - Attachments synchronize names and association metadata by default. Each content upload requires explicit confirmation. A later local file change never automatically uploads a replacement.
 - Local paths, course roots, filesystem signatures, native rename/undo state and module executables stay on their device. Replaying a remote change never renames, moves, deletes or uploads local files.
+- Workflow receipts, attachment fingerprints, announcement revision history and resume checkpoints are desktop-only records. Changes to assignment requirements and status use the existing assignment entity.
 - The last server-received modification wins per modified field. Server sequence numbers determine order; replaying the same operation ID does not create a later modification. A tombstone cannot be implicitly restored by a stale edit.
 - Cloud-managed recurrence is generated only by the server; offline desktop edits are queued and become effective after synchronization. Local-only installations retain their current scheduler.
 - Desktop AI credentials stay in system credential storage. Web AI uses separately configured private Worker secrets, never database, backups or repository content.

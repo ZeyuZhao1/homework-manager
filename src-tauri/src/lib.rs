@@ -1,4 +1,5 @@
 mod db;
+mod assignment_workflow;
 mod deadline;
 mod drive;
 mod files;
@@ -69,6 +70,11 @@ pub fn run() {
             db::load_snapshot,
             db::file_history_page,
             db::assignment_file_history,
+            assignment_workflow::read_assignment_workflow,
+            assignment_workflow::save_assignment_checkpoint,
+            assignment_workflow::inspect_assignment_submission,
+            assignment_workflow::record_assignment_submission,
+            assignment_workflow::apply_assignment_revision,
             batch_relink::preview_batch_relink,
             batch_relink::apply_batch_relink,
             course_reuse::read_course_template,

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bookmark, Trash2 } from 'lucide-react'
+import { Bookmark, ChevronDown, Trash2 } from 'lucide-react'
 import type { Course, Semester } from './types'
 import { Modal, errorText } from './ui'
 import { DateInput } from './DateTimeField'
@@ -55,7 +55,7 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
         {availableCourses.map(course => <option value={course.id} key={course.id}>{course.name}{criteria.semester === 'all' ? ` · ${semesterNames.get(course.semester_id) || ''}` : ''}</option>)}
       </select>
       <details className="assignment-search-dates">
-        <summary>截止日期{criteria.from || criteria.to ? ' · 已选' : ''}</summary>
+        <summary>截止日期{criteria.from || criteria.to ? ' · 已选' : ''}<ChevronDown size={14} aria-hidden="true" /></summary>
         <div className="assignment-search-date-fields">
           <label>从<DateInput label="起始日期" type="date" value={criteria.from} max={criteria.to || undefined} onChange={from => applyScope({ from })} /></label>
           <label>到<DateInput label="结束日期" type="date" value={criteria.to} min={criteria.from || undefined} onChange={to => applyScope({ to })} /></label>

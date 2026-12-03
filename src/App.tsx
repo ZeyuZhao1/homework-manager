@@ -31,6 +31,11 @@ import { useMacosChrome } from './macosChrome'
 
 type View = 'overview' | 'course' | 'all' | 'files' | 'settings' | 'plans'
 const compactAssignmentFilters = [assignmentFilters[0], assignmentFilters[1], assignmentFilters[6]] as const
+const setupCopy = {
+  semester: ['先添加学期，再建立课程和作业。', '添加学期'],
+  archived: ['所有学期都已归档。', '管理学期'],
+  course: ['当前学期还没有课程。', '添加课程'],
+} as const
 
 function isUpcoming(item: Assignment, now: number) {
   const difference = deadlineTime(item.due_at, deadlineZone(item)) - now
@@ -245,15 +250,18 @@ function App() {
   },[snapshot,moduleDescriptors,modulesReady])
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(''), 5000); return () => window.clearTimeout(timer) }, [toast])
 
+  const refreshAfterWrite = async (success?: string) => {
+    if (service.isDesktop) window.dispatchEvent(new Event('homeworkbook:local-data-changed'))
+    try { await refresh(false); if (success) setToast(success) }
+    catch (error) { setToast(`操作已保存，刷新失败，可重新刷新数据。${errorText(error)}`) }
+  }
   const run = async (work: () => Promise<unknown>, success?: string, throwOnError = false) => {
     try { await work() } catch (error) {
       setToast(errorText(error))
       if (throwOnError) throw error
       return false
     }
-    if (service.isDesktop) window.dispatchEvent(new Event('homeworkbook:local-data-changed'))
-    try { await refresh(false); if (success) setToast(success) }
-    catch (error) { setToast(`操作已保存，刷新失败，可重新刷新数据。${errorText(error)}`) }
+    await refreshAfterWrite(success)
     return true
   }
   const semesterCourses = useMemo(() => snapshot?.courses.filter(c => c.semester_id === semesterId) || [], [snapshot?.courses, semesterId])
@@ -476,7 +484,7 @@ function App() {
   // its scroll position and original focused control without an async reload.
   const detailContent = snapshot && (detailGroup || selected) ? <>
     {detailGroup && GroupDetail ? <div className="detail-series" hidden={!!detailParentId} inert={detailParentId ? true : undefined}><GroupDetail key={detailGroup.id} group={detailGroup} snapshot={snapshot} onRefresh={refresh} onEditAssignment={setEditor} onOpenAssignment={openGroupAssignment}/></div> : null}
-    {!selectedGroup && selected ? <AssignmentDetail printModules={printModules} item={selected} onClose={!isMobile && !compactInspector ? dismissInspector : undefined} course={snapshot.courses.find(c => c.id === selected.course_id)} links={currentLinks} files={snapshot.files} fileHistory={currentFileHistory} onEdit={() => setEditor(selected)} onDelete={deleteSelected} onAddFile={role => setFileDrawer({ assignmentId: selected.id, role })} onEditLink={editing => setFileDrawer({ assignmentId: selected.id, editing })} onRename={setRenameLink} onStatus={status => setStatus(selected,status)} onRelink={relink} addon={enabledAppModules.map(module=>{const Addon=module.assignmentList?.AssignmentAddon;return Addon?<Addon key={module.id} assignment={selected} snapshot={snapshot}/>:null})}/> : null}
+    {!selectedGroup && selected ? <AssignmentDetail printModules={printModules} item={selected} onClose={!isMobile && !compactInspector ? dismissInspector : undefined} course={snapshot.courses.find(c => c.id === selected.course_id)} links={currentLinks} files={snapshot.files} fileHistory={currentFileHistory} onEdit={() => setEditor(selected)} onDelete={deleteSelected} onAddFile={role => setFileDrawer({ assignmentId: selected.id, role })} onEditLink={editing => setFileDrawer({ assignmentId: selected.id, editing })} onRename={setRenameLink} onStatus={status => setStatus(selected,status)} onWorkflowChanged={refreshAfterWrite} onRelink={relink} addon={enabledAppModules.map(module=>{const Addon=module.assignmentList?.AssignmentAddon;return Addon?<Addon key={module.id} assignment={selected} snapshot={snapshot}/>:null})}/> : null}
   </> : null
 
   const chooseSemester = (id: string) => {
@@ -574,26 +582,35 @@ function App() {
   }, [nativeCompactDetail])
 
   if (!snapshot) return <StartupScreen error={loadError} onRetry={() => { setToast(''); setLoadError(''); void refresh().catch(error => setToast(errorText(error))) }} />
+  const setup = !snapshot.semesters.length ? 'semester'
+    : !semesterId ? 'archived'
+    : !semesterCourses.length && !archivedView ? 'course'
+    : null
+  const startSetup = () => {
+    if (setup === 'semester') setSemesterEditor({ id: '', name: '', source_root: '' })
+    if (setup === 'archived') chooseView('settings')
+    if (setup === 'course') addCourse()
+  }
+
   return <div className="app-shell" data-view={view} data-touch-layout={isMobile || undefined} data-compact-workspace={compactInspector || undefined} data-native-chrome={nativeChrome || undefined} data-native-workspace={nativeChrome && !isMobile || undefined} onDragStart={event => event.preventDefault()} onDragOver={event => event.preventDefault()} onDrop={event => event.preventDefault()}>
-    {isMobile && !nativeChrome ? <header className="mobile-topbar" inert={mobileDetailOpen || undefined}><a className="mobile-brand" href="#" onClick={event => { event.preventDefault(); chooseView('overview') }}><BookOpen size={22} strokeWidth={2} /><strong>作业簿</strong></a><div className="mobile-semester"><select value={semesterId} aria-label="选择学期" onChange={event => chooseSemester(event.target.value)}>{visibleSemesters.map(semester => <option key={semester.id} value={semester.id}>{semester.name}{semester.archived ? '（归档）' : ''}</option>)}</select><ChevronDown size={14} /></div></header> : null}
+    {isMobile && !nativeChrome ? <header className="mobile-topbar" inert={mobileDetailOpen || undefined}><a className="mobile-brand" href="#" onClick={event => { event.preventDefault(); chooseView('overview') }}><BookOpen size={22} strokeWidth={2} /><strong>作业簿</strong></a><div className="mobile-semester"><select value={semesterId} disabled={!visibleSemesters.length} aria-label="选择学期" onChange={event => chooseSemester(event.target.value)}>{!visibleSemesters.length ? <option value="">暂无进行中的学期</option> : null}{visibleSemesters.map(semester => <option key={semester.id} value={semester.id}>{semester.name}{semester.archived ? '（归档）' : ''}</option>)}</select><ChevronDown size={14} /></div></header> : null}
     {!nativeChrome ? <aside className="sidebar"><div className="brand"><div className="brand-mark"><BookOpen size={26} strokeWidth={1.8} /></div><div><strong>作业簿</strong></div></div>
-      <div className="semester-row"><CalendarDays className="semester-icon" size={16} aria-hidden="true" /><select value={semesterId} onChange={event => chooseSemester(event.target.value)} aria-label="选择学期">{visibleSemesters.map(s => <option value={s.id} key={s.id}>{s.name}{s.archived ? '（归档）' : ''}</option>)}</select><ChevronDown className="semester-chevron" size={15} aria-hidden="true" /></div>
+      <div className="semester-row"><CalendarDays className="semester-icon" size={16} aria-hidden="true" /><select value={semesterId} disabled={!visibleSemesters.length} onChange={event => chooseSemester(event.target.value)} aria-label="选择学期">{!visibleSemesters.length ? <option value="">暂无进行中的学期</option> : null}{visibleSemesters.map(s => <option value={s.id} key={s.id}>{s.name}{s.archived ? '（归档）' : ''}</option>)}</select><ChevronDown className="semester-chevron" size={15} aria-hidden="true" /></div>
       <nav className="main-nav" aria-label="主导航"><button className={view === 'overview' ? 'active' : ''} aria-current={view === 'overview' ? 'page' : undefined} onClick={() => chooseView('overview')}><ClipboardList size={19} />待办</button><button className={view === 'all' ? 'active' : ''} aria-current={view === 'all' ? 'page' : undefined} onClick={() => chooseView('all')}><FileText size={19} />作业</button>{enabledAppModules.some(module => module.assignmentList) ? <button className={view === 'plans' ? 'active' : ''} aria-current={view === 'plans' ? 'page' : undefined} onClick={() => chooseView('plans')}><Repeat2 size={19} />周期计划</button> : null}<button className={view === 'files' ? 'active' : ''} aria-current={view === 'files' ? 'page' : undefined} onClick={() => chooseView('files')}><Folder size={19} />文件</button><button className={view === 'settings' ? 'active' : ''} aria-current={view === 'settings' ? 'page' : undefined} onClick={() => chooseView('settings')}><Settings2 size={19} />设置</button></nav>
       <div className="sidebar-section-title"><span>我的课程</span><button className="icon-button tiny" disabled={!semesterId || archivedView} onClick={addCourse} title="添加课程"><Plus size={18} /></button></div><nav className="course-nav" aria-label="课程">{semesterCourses.map(course => <button key={course.id} className={view === 'course' && course.id === courseId ? 'active' : ''} aria-current={view === 'course' && course.id === courseId ? 'page' : undefined} onClick={() => openCourse(course.id)}><BookOpen className="course-nav-icon" size={18} strokeWidth={1.6} /><span>{course.name}</span></button>)}</nav>
       <div className="sidebar-bottom"><button onClick={toggleTheme}>{snapshot.settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}{snapshot.settings.theme === 'system' ? '切换明暗' : snapshot.settings.theme === 'dark' ? '浅色模式' : '深色模式'}</button></div>
     </aside> : null}
     <main ref={mainRef} tabIndex={-1} className="main-content" inert={isMobile && mobileDetailOpen || undefined}>
 
-      {!snapshot.semesters.length ? <div className="settings-card"><p>先添加学期，再建立课程和作业。</p><button className="button button-primary" onClick={() => setSemesterEditor({ id: '', name: '', source_root: '' })}>添加学期</button></div> : !semesterId && view !== 'settings' ? <div className="settings-card"><p>所有学期都已归档。</p><button className="button button-primary" onClick={() => chooseView('settings')}>管理学期</button></div> : semesterId && !semesterCourses.length && !archivedView ? <div className="settings-card"><p>当前学期还没有课程。</p><button className="button button-primary" onClick={addCourse}>添加课程</button></div> : null}
       {(view === 'course' || view === 'overview' || view === 'all' || view === 'plans') ? <>
         <div className="page-header">
           <div><h1>{view === 'course' ? activeCourse?.name || '课程' : view === 'overview' ? '待办' : view === 'plans' ? '周期计划' : '作业'}</h1>{view !== 'overview' ? <p>{view === 'plans' ? `${overviewGroups.length} 个计划` : `${scoped.length} 项作业 · ${openCount} 项未提交`}</p> : null}</div>
-          <div className="header-actions desktop-actions">
+          {!setup ? <div className="header-actions desktop-actions">
             {!nativeChrome && showInbox ? <button className="button button-quiet" onClick={() => setImportInboxOpen(true)}><Inbox size={17}/>{inboxLabel}</button> : null}
             {showAddAssignment ? webActions.map(module => <module.Action key={module.id} onOpen={() => setActiveModuleId(module.id)} />) : null}
             {!nativeChrome ? <button className="button button-primary glass-control glass-control-pill glass-control-accent" disabled={!canAddAssignment} onClick={addCurrentItem}><Plus size={18} />{view === 'plans' ? '新建周期计划' : '新建作业'}</button> : null}
-          </div>
-          {isMobile && (!nativeChrome || webActions.length > 0) ? <div className="mobile-header-actions"><div className="mobile-more" ref={moreRef}>
+          </div> : null}
+          {!setup && isMobile && (!nativeChrome || webActions.length > 0) ? <div className="mobile-header-actions"><div className="mobile-more" ref={moreRef}>
             <button className="mobile-create glass-control glass-control-accent" aria-label="新增" aria-expanded={moreOpen} aria-controls="mobile-create-actions" onClick={() => setMoreOpen(open => !open)}><Plus size={23} /></button>
             {moreOpen ? <div className="mobile-more-menu" id="mobile-create-actions" onClick={() => setMoreOpen(false)}>
               {!nativeChrome ? <button className="button button-quiet" disabled={!canAddAssignment} onClick={addCurrentItem}><Plus size={17} />{view === 'plans' ? '新建周期计划' : '新建作业'}</button> : null}
@@ -604,9 +621,13 @@ function App() {
             </div> : null}
           </div></div> : null}
         </div>
+        {setup ? <section className="workspace-setup" aria-label="学习空间设置">
+          <p>{setupCopy[setup][0]}</p>
+          <button className="button button-primary" type="button" onClick={startSetup}>{setupCopy[setup][1]}</button>
+        </section> : null}
         <div className="task-workspace" data-has-detail={!!detailContent && !compactInspector && !isMobile || undefined} data-native-compact-detail={nativeCompactDetail || undefined}>
           <div className="task-workspace-list" inert={nativeCompactDetail || undefined}>
-            {view === 'overview' ? <Overview key={semesterId} assignments={scoped} groups={overviewGroups} courses={semesterCourses} onOpenAssignment={openOverviewAssignment} onOpenGroup={openOverviewGroup} onViewAll={showAssignments} selectedId={selectedId} /> : view === 'plans' ? <>
+            {view === 'overview' ? !setup && <Overview key={semesterId} assignments={scoped} groups={overviewGroups} courses={semesterCourses} onOpenAssignment={openOverviewAssignment} onOpenGroup={openOverviewGroup} onViewAll={showAssignments} selectedId={isMobile && !mobileDetailOpen ? '' : selectedId} /> : view === 'plans' ? <>
               {overviewGroups.length ? <AssignmentTable mode="plans" items={[]} courses={snapshot.courses} selectedId="" onSelect={openOverviewAssignment} filesFor={filesFor} groupRows={overviewGroups.flatMap(group => {
                 const extension = enabledAppModules.find(module => module.id === group.module_id)?.assignmentList
                 if (!extension) return []

@@ -2,7 +2,7 @@ import { deadlineLabel, deadlineTime, deadlineZone } from './deadline.ts'
 import type { Assignment, Course } from './types'
 import type { AssignmentGroup } from './moduleTypes'
 
-export type ActionTab = 'handling' | 'done'
+export type ActionTab = 'items' | 'handling' | 'done'
 export type ActionItem = { assignment: Assignment; course: string; series: string | null; overdue: boolean }
 
 /** A queue contains real assignments only; recurring series are context, not additional work. */

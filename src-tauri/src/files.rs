@@ -263,7 +263,7 @@ fn link_files_batch_impl(conn: &mut rusqlite::Connection, payload: LinkBatchInpu
 }
 
 #[tauri::command]
-pub async fn open_file(state: State<'_, AppState>, file_id: String, link_id: Option<String>) -> Result<OpenFileResult, String> {
+pub async fn open_file(state: State<'_, AppState>, file_id: String, link_id: Option<String>, resume_page: Option<String>) -> Result<OpenFileResult, String> {
     let (path, location, navigation_modules) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let path: String = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [&file_id], |r| r.get(0)).map_err(|_| "文件关联不存在".to_string())?;
@@ -280,6 +280,11 @@ pub async fn open_file(state: State<'_, AppState>, file_id: String, link_id: Opt
                 |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)),
             ).optional().ok().flatten()
         });
+        let location = match resume_page.as_deref().map(str::trim).filter(|page| !page.is_empty()) {
+            Some(page) if page.len() <= 80 && location.is_some() => Some((page.to_owned(), String::new(), String::new())),
+            Some(_) => return Err("续做位置无效或附件已解除关联".into()),
+            None => location,
+        };
         let modules = crate::modules::external_modules_for_capability(&state.modules_dir, "document.navigation.open")
             .into_iter().filter(|module| crate::modules::enabled(&conn, &module.id).unwrap_or(false)).collect::<Vec<_>>();
         (course_paths::resolve(&conn, &path)?, location, modules)

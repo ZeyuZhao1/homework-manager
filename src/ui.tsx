@@ -1,6 +1,6 @@
 import { getPlannedStart, plannedStartField } from './reminders'
 import { deadlineLabel, deadlineTime, deadlineZone } from './deadline'
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
@@ -13,6 +13,8 @@ import { roleLabels, statusLabels } from './types'
 import type { Assignment, Course, FileAsset, FileHistoryEvent, FileLink, FileRole, ModuleDescriptor, Status } from './types'
 import './assignmentList.css'
 import './assignmentViews.css'
+
+const AssignmentWorkflowPanel = lazy(() => import('./AssignmentWorkflowPanel'))
 
 export function errorText(error: unknown) { return error instanceof Error ? error.message : String(error) }
 export const fileName = readableFileName
@@ -195,7 +197,7 @@ function LinkedFile({ link, file, printModules, onEdit, onRename, onRelink }: { 
   } />
 }
 
-export function AssignmentDetail({ item, course, links, files, fileHistory, onEdit, onDelete, onAddFile, onEditLink, onRename, onStatus, onRelink, printModules, onClose, addon }: { item: Assignment; course?: Course; links: FileLink[]; files: FileAsset[]; fileHistory: FileHistoryEvent[]; onEdit: () => void; onDelete: () => void; onAddFile: (role: FileRole) => void; onEditLink: (link: FileLink) => void; onRename: (link: FileLink) => void; onStatus: (status: Status) => void | Promise<void>; onRelink: (file: FileAsset) => void; printModules: ModuleDescriptor[]; onClose?: () => void; addon?: ReactNode }) {
+export function AssignmentDetail({ item, course, links, files, fileHistory, onEdit, onDelete, onAddFile, onEditLink, onRename, onStatus, onRelink, printModules, onClose, addon, onWorkflowChanged }: { item: Assignment; course?: Course; links: FileLink[]; files: FileAsset[]; fileHistory: FileHistoryEvent[]; onEdit: () => void; onDelete: () => void; onAddFile: (role: FileRole) => void; onEditLink: (link: FileLink) => void; onRename: (link: FileLink) => void; onStatus: (status: Status) => void | Promise<void>; onRelink: (file: FileAsset) => void; printModules: ModuleDescriptor[]; onClose?: () => void; addon?: ReactNode; onWorkflowChanged: () => Promise<void> }) {
   const commandBar = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const bar = commandBar.current
@@ -305,7 +307,11 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
       </div>
     </div>
     <div className="detail-body" key={item.id} data-native-scroll-under>{statusBusy ? <span className="detail-saving" role="status">保存中…</span> : null}{statusError ? <InlineError>{statusError}</InlineError> : null}
-    <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text"> · 已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}</div>
+    <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text"> · 已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}
+    {!service.isCloud ? <Suspense fallback={null}>
+      <AssignmentWorkflowPanel key={item.id} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged} />
+    </Suspense> : null}
+    </div>
       {links.length ? <>
         <div className="detail-column">
           <h3>题目材料</h3>

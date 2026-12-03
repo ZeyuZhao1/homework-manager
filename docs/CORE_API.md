@@ -205,6 +205,20 @@ interface ModuleDescriptor {
 - 重复路径会在规范化后去重；
 - 附件关联失败时不会留下部分作业。
 
+### 作业交付、公告与续做
+
+类型在 [assignmentWorkflow.ts](../src/assignmentWorkflow.ts) 定义。新的专用记录由桌面核心保存在 SQLite，浏览器开发预览使用示例文件及本地存储。
+
+| 前端服务 | Tauri 命令 | 输入与行为 |
+| --- | --- | --- |
+| `readAssignmentWorkflow(assignmentId)` | `read_assignment_workflow` | 返回当前 `checkpoint` 和最新在前的 `activity` |
+| `saveAssignmentCheckpoint(assignmentId, input)` | `save_assignment_checkpoint` | 保存下一步、可选关联 ID 和页码；传入 `null` 清除。解除关联时保留原文件名、页码和下一步 |
+| `inspectAssignmentSubmission(assignmentId, linkId)` | `inspect_assignment_submission` | 确认附件属于该作业，解析本机路径，读取非空且不超过 200 MiB 的文件并计算 SHA-256 |
+| `recordAssignmentSubmission(assignmentId, input)` | `record_assignment_submission` | 接收 UUID、可选检查结果、回执和人工确认标志。带文件时重新计算指纹并复核关联。经人工确认的回执与 `submitted` 状态在同一事务中写入 |
+| `applyAssignmentRevision(assignmentId, input)` | `apply_assignment_revision` | 接收 UUID、公告原文、原要求与确认后的要求。核心比较当前要求与原值，并在同一事务内更新受影响的字段及追加历史。截止时间使用原作业时区 |
+
+提交与修订使用 UUID 支持同一请求重试。文件检查返回文件名、关联和文件 ID、字节数和文件指纹。回执由用户输入，打开课程平台或回执链接由用户主动触发。
+
 ## 4. 文件接口
 
 ### 4.1 关联和常用文件
@@ -239,7 +253,7 @@ interface ModuleDescriptor {
 | --- | --- | --- | --- |
 | `browseDirectory(courseId, relativePath)` | `browse_directory` | 课程 ID、相对路径 | `DirectoryEntry[]`；请求规范化后必须仍在课程根目录内；目录优先排序 |
 | `searchCourseFiles(courseId, query)` | `search_course_files` | 课程 ID、查询 | 少于 2 字符返回空；最大深度 12；最多 100 个文件 |
-| `openFile(fileId, linkId?)` | `open_file` | 文件 ID、可选关联 ID | 有关联位置时依次尝试已启用的 `document.navigation.open` 外部模块，否则用系统默认程序打开；缺失路径会失败 |
+| `openFile(fileId, linkId?, resumePage?)` | `open_file` | 文件 ID、可选关联 ID 和续做位置 | 指定续做位置时须提供该文件的关联 ID；有位置时依次尝试已启用的 `document.navigation.open` 外部模块，否则用系统默认程序打开；缺失路径会失败 |
 | `openFileDirectory(fileId): Promise<void>` | `open_file_directory` | 文件 ID | 从当前文件记录读取路径，用系统文件浏览器打开其父目录；允许文件缺失，但目录必须存在；未知 ID 或目录缺失会失败；浏览器预览明确提示仅桌面可用 |
 | `relinkFile(fileId, path)` | `relink_file` | 文件 ID、新路径 | 新路径必须存在并为文件；更新当前路径并写 `relocated` 历史 |
 
@@ -291,7 +305,7 @@ interface RenamePreview {
 | 前端服务 | Tauri 命令 | 行为 |
 | --- | --- | --- |
 | `backup(path)` | `backup_database` | 使用 SQLite backup API 导出当前数据库 |
-| `previewRestore(path)` | `preview_database_restore` | 接受 `user_version` 1–9。校验暂存库并返回预览令牌、学期统计和本机不可访问的引用数量 |
+| `previewRestore(path)` | `preview_database_restore` | 接受 `user_version` 1–10。校验暂存库并返回预览令牌、学期统计和本机不可访问的引用数量 |
 | `cancelRestore(token)` | `cancel_database_restore` | 释放该令牌关联的暂存副本 |
 | `restore(token)` | `restore_database` | 创建本机恢复点后，使用预览时校验好的副本替换数据库。令牌成功后失效，恢复时暂停同步 |
 | `compactDatabase()` | `compact_database` | 清理无引用文件记录，截断 WAL 并执行 `VACUUM` |

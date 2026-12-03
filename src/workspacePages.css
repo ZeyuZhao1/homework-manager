@@ -209,7 +209,21 @@
 .file-workspace .empty-list > .button { margin-top: 4px; }
 .workspace-settings .settings-column > .settings-card + .settings-card { margin-top: 12px; }
 .workspace-settings .course-settings-row { padding-block: 10px; }
-.workspace-settings .course-settings-row + .course-settings-row { border-top: 1px solid var(--border); }
+/* Template controls are part of Settings, including before the reuse dialog is loaded. */
+.course-settings-with-template {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.course-settings-with-template + .course-settings-with-template { border-top: 1px solid var(--border); }
+.course-settings-with-template > .button { min-height: 34px; white-space: nowrap; }
+.course-settings-with-template > .course-settings-row { min-width: 0; }
+.course-settings-row > svg { flex: none; }
+@media (max-width: 380px) {
+  .workspace-settings .settings-card-title { flex-wrap: wrap; }
+  .workspace-settings .settings-card-title > .button { margin-inline-start: 0; }
+}
 .workspace-settings .settings-card-title > div { min-width: 0; }
 .workspace-settings .settings-card-title > .button { flex: none; }
 @media (min-width: 781px) {

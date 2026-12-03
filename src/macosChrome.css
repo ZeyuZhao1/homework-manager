@@ -142,7 +142,7 @@
 .app-shell[data-native-chrome] .overview-selectors { gap: 8px 12px; }
 .app-shell[data-native-chrome] .overview-tabs,
 .app-shell[data-native-chrome] .overview-layout { height: 34px; padding: 2px; }
-.app-shell[data-native-chrome] .overview-selectors .overview-tabs { flex-basis: min(100%, 210px); }
+.app-shell[data-native-chrome] .overview-selectors .overview-tabs { flex-basis: min(100%, 294px); }
 .app-shell[data-native-chrome] .overview-selectors .overview-layout { flex-basis: min(100%, 120px); }
 .app-shell[data-native-chrome] .overview-selectors button { min-width: 0; min-height: 0; padding: 0 3px; font-size: 13px; }
 .app-shell[data-native-chrome] .overview-meta .overview-all { flex: 0 0 auto; }

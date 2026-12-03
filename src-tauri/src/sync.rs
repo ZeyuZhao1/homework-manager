@@ -440,7 +440,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(sql_error)?;
-    if version > 9 {
+    if version > crate::assignment_workflow::SCHEMA_VERSION {
         return Err("数据库由较新版本创建，请升级应用".into());
     }
     conn.execute_batch("SAVEPOINT sync_migrate")
@@ -451,8 +451,8 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
       CREATE TABLE IF NOT EXISTS sync_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,operation_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))) UNIQUE,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,data TEXT);
       CREATE TABLE IF NOT EXISTS sync_shadow(entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,data TEXT,seq INTEGER NOT NULL,PRIMARY KEY(entity_type,entity_id));
       CREATE TABLE IF NOT EXISTS sync_business_history(id TEXT PRIMARY KEY,file_id TEXT NOT NULL DEFAULT '',link_id TEXT NOT NULL DEFAULT '',assignment_id TEXT NOT NULL DEFAULT '',assignment_title TEXT NOT NULL DEFAULT '',event_type TEXT NOT NULL,occurred_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS sync_files(id TEXT PRIMARY KEY REFERENCES file_assets(id) ON DELETE CASCADE,name TEXT NOT NULL,mime TEXT NOT NULL DEFAULT 'application/octet-stream',size INTEGER,cloud_version TEXT);
-      PRAGMA user_version=9;").map_err(sql_error)?;
+      CREATE TABLE IF NOT EXISTS sync_files(id TEXT PRIMARY KEY REFERENCES file_assets(id) ON DELETE CASCADE,name TEXT NOT NULL,mime TEXT NOT NULL DEFAULT 'application/octet-stream',size INTEGER,cloud_version TEXT);").map_err(sql_error)?;
+        if version < 9 { conn.execute_batch("PRAGMA user_version=9").map_err(sql_error)?; }
         let columns = { let mut stmt = conn.prepare("PRAGMA table_info(sync_files)").map_err(sql_error)?;
             let rows = stmt.query_map([], |r| r.get::<_,String>(1)).map_err(sql_error)?;
             rows.collect::<Result<Vec<_>,_>>().map_err(sql_error)? };
