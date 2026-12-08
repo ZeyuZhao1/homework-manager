@@ -1,5 +1,5 @@
 import type { EntityData, EntityType, SyncEntity, SyncMutation } from '../../src/sync/protocol'
-import type { EntityStore } from './store'
+import type { SqlEntityStore } from './store'
 
 const LIMIT = 5000
 const AUTO_LIMIT = 10
@@ -7,7 +7,7 @@ const DAY = 86400000
 const localPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/
 type Row = EntityData & { id: string }
 type Candidate = { number: number; at: string | null }
-export type RecurrenceStore = Pick<EntityStore, 'snapshot' | 'read' | 'commit'>
+export type RecurrenceStore = Pick<SqlEntityStore, 'listLive' | 'read' | 'commit'>
 const text = (v: unknown, fallback = '') => typeof v === 'string' ? v : fallback
 const integer = (v: unknown, fallback: number) => typeof v === 'number' && Number.isInteger(v) ? v : fallback
 const parse = (v: unknown): EntityData => { if (typeof v === 'string') return JSON.parse(v) as EntityData; if (v && typeof v === 'object') return v as EntityData; throw new Error('周期规则格式无效') }
@@ -111,12 +111,27 @@ function generatedAssignment(series: Row, o: Row, now: string): Row {
   return { id: assignmentId(o.id), course_id: series.course_id, title: title(series,o), description: series.description ?? '', due_at: o.due_at, status: 'todo', submission_label: series.submission_label ?? '', submission_url: series.submission_url ?? '', submission_notes: series.submission_notes ?? '', source_name: '周期作业', source_text: series.name, custom_fields: timezone === 'Asia/Shanghai' ? {} : { 'homeworkbook.deadline_timezone': timezone }, created_at: now, updated_at: now }
 }
 function calculate(store: RecurrenceStore, now: Date, action?: { action: string; id?: string; decisions?: { occurrence_id: string; action: string }[] }): { changes: SyncMutation[]; assignment_id?: string } {
-  const entities = store.snapshot().entities, seriesRows = rows(entities, 'recurring_series'), calendars = rows(entities, 'calendar')
-  const moduleState = rows(entities, 'module_state').find(row => row.id === 'builtin.assignment.recurring')
+  const moduleState = store.read('module_state', 'builtin.assignment.recurring')?.data
   if (moduleState && (moduleState.enabled === false || moduleState.enabled === 0)) { if (action) throw new Error('周期作业模块已停用'); return { changes:[] } }
+  const seriesRows = rows(store.listLive(['recurring_series']), 'recurring_series')
+  if (!seriesRows.length) {
+    if (action) throw new Error('周期节点不存在')
+    return { changes: [] }
+  }
+  const entities = store.listLive(['calendar','semester','course','recurring_occurrence'])
+  const calendars = rows(entities, 'calendar')
   const archivedSemesters = new Set(rows(entities, 'semester').filter(semester => semester.archived === 1).map(semester => semester.id))
   const archivedCourses = new Set(rows(entities, 'course').filter(course => archivedSemesters.has(text(course.semester_id))).map(course => course.id))
-  const occurrenceRows = rows(entities, 'recurring_occurrence'), assignments = new Map(rows(entities, 'assignment').map(a => [a.id, a]))
+  const occurrenceRows = rows(entities, 'recurring_occurrence')
+  const assignments = new Map<string, Row | null | undefined>()
+  const findAssignment = (id: string) => {
+    if (!id) return undefined
+    if (!assignments.has(id)) {
+      const data = store.read('assignment', id)?.data
+      assignments.set(id, data ? { ...data, id } : data)
+    }
+    return assignments.get(id)
+  }
   const changes: SyncMutation[] = [], all = new Map(occurrenceRows.map(o => [o.id, o])), due: { series: Row; occurrence: Row; now: string }[] = []
   const update = (o: Row) => { all.set(o.id, o); changes.push(mutation('recurring_occurrence', o)) }
   for (const series of seriesRows) {
@@ -141,7 +156,7 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
       if (old && !old.assignment_id && ['planned','blocked'].includes(text(old.state)) && !(rule.kind === 'sequence' && old.state === 'planned' && c.at === null)) o = { ...old, scheduled_at:c.at, due_at:c.at ? dueAt(c.at,dueRule):null, state:c.at ? 'planned':'blocked' }
       if (!old || JSON.stringify(o) !== JSON.stringify(old)) update(o)
       if (o.assignment_id) {
-        const assignment = assignments.get(text(o.assignment_id))
+        const assignment = findAssignment(text(o.assignment_id))
         if (!assignment) { update({ ...o, assignment_id:null, state:'skipped', updated_at:localNow }); continue }
         const expected = generatedAssignment(series,o,localNow)
         const overridden = ['course_id','title','description','due_at','submission_label','submission_url','submission_notes'].some(k => assignment[k] !== expected[k])
@@ -151,7 +166,7 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
     if (rule.kind === 'sequence') {
       const sorted = [...all.values()].filter(o => o.series_id === series.id).sort((a,b) => Number(a.sequence_no)-Number(b.sequence_no))
       for (let i = 1; i < sorted.length; i++) {
-        const o = sorted[i], previous = sorted[i-1], a = assignments.get(text(previous.assignment_id))
+        const o = sorted[i], previous = sorted[i-1], a = findAssignment(text(previous.assignment_id))
         const completed = a && (rule.completion_trigger === 'submitted' ? a.status === 'submitted' : ['done','submitted'].includes(text(a.status)))
         if (o.state === 'blocked' && completed) {
           if (series.end_at && text(series.end_at) < localNow) update({ ...o, state:'cancelled', updated_at:localNow })
@@ -167,8 +182,9 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
     if (!o.scheduled_at) o = { ...o, scheduled_at:localNow, due_at:dueAt(localNow,parse(series.due_rule_json)) }
     const a = generatedAssignment(series,o,localNow)
     // A tombstoned generated assignment is never recreated by a retry or stale plan.
-    if (store.read('assignment', a.id)?.data === null) { update({ ...o, state:'skipped', updated_at:localNow }); throw new Error('该节点作业已删除') }
-    if (!assignments.has(a.id)) { changes.push(mutation('assignment',a)); assignments.set(a.id,a) }
+    const existing = findAssignment(a.id)
+    if (existing === null) { update({ ...o, state:'skipped', updated_at:localNow }); throw new Error('该节点作业已删除') }
+    if (!existing) { changes.push(mutation('assignment',a)); assignments.set(a.id,a) }
     update({ ...o, assignment_id:a.id, state:'generated', updated_at:localNow })
     return a.id
   }
@@ -192,7 +208,11 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
 function commit(store: RecurrenceStore, changes: SyncMutation[]) {
   if (changes.length) store.commit(`recurrence:${crypto.randomUUID()}`,changes)
 }
-export function runRecurrence(store: RecurrenceStore, now: Date = new Date()): void { commit(store,calculate(store,now).changes) }
+export function runRecurrence(store: RecurrenceStore, now: Date = new Date()): boolean {
+  const { changes } = calculate(store, now)
+  commit(store, changes)
+  return changes.length > 0
+}
 export function recurringAction(store: RecurrenceStore, body: unknown, now: Date = new Date()): { assignment_id?: string } {
   if (!body || typeof body !== 'object') throw new Error('周期操作无效')
   const action = body as { action:string; id?:string; decisions?:{ occurrence_id:string; action:string }[] }

@@ -1,11 +1,28 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { save } from '@tauri-apps/plugin-dialog'
 import type { PairResult, SyncDevice, SyncStatus } from './protocol'
+import type { CloseReason, WatchConnection } from './watch'
 export interface DesktopSyncStatus extends SyncStatus { baseline_counts?: Record<string, number>; service_config_path?: string }
 let inFlight: Promise<DesktopSyncStatus> | undefined
 function synchronize() {
   if (!inFlight) inFlight = invoke<DesktopSyncStatus>('sync_now').finally(() => { inFlight = undefined })
   return inFlight
+}
+const watch: WatchConnection = (notify, closed) => {
+  const id = crypto.randomUUID()
+  let stopped = false
+  const events = new Channel<{ type: 'notice'; cursor: number } | { type: 'closed'; reason: CloseReason }>()
+  events.onmessage = event => {
+    if (stopped) return
+    if (event.type === 'notice') notify({ cursor: event.cursor })
+    else closed(event.reason)
+  }
+  const started = invoke<void>('sync_watch_start', { id, events })
+  void started.catch(() => { if (!stopped) closed('retry') })
+  return () => {
+    stopped = true
+    void started.then(() => invoke<void>('sync_watch_stop', { id })).catch(() => {})
+  }
 }
 export const desktopSync = {
   status: () => invoke<DesktopSyncStatus>('sync_status'),
@@ -15,6 +32,7 @@ export const desktopSync = {
   bootstrap: (serverUrl: string, deviceName: string, bootstrapSecret: string) => invoke<DesktopSyncStatus>('sync_bootstrap', { serverUrl, deviceName, bootstrapSecret }),
   async setEnabled(enabled: boolean) { const result = await invoke<DesktopSyncStatus>('sync_set_enabled', { enabled }); window.dispatchEvent(new Event('homeworkbook:sync-settings-changed')); return result },
   now: synchronize,
+  watch,
   devices: () => invoke<{ devices: SyncDevice[] }>('sync_devices'),
   approve: (code: string) => invoke<void>('sync_approve_pair', { code }),
   revoke: (deviceId: string) => invoke<void>('sync_revoke_device', { deviceId }),

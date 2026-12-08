@@ -29,7 +29,7 @@ Types live in `src/sync/protocol.ts`. All routes use JSON except attachment bodi
 
 | Route | Contract |
 | --- | --- |
-| `GET /api/health` | Public protocol/version health only |
+| `GET /api/health` | Public protocol and capabilities returned directly by the Worker |
 | `POST /api/bootstrap` | `{ bootstrap_secret, device_name, client_type }`, one-time initial owner setup; returns device and desktop token or browser session |
 | `POST /api/pair/start` | `{ device_name, client_type }` -> PairRequest |
 | `POST /api/pair/poll` | `{ pair_id, poll_secret }` -> PairResult; authenticated web session established on approval |
@@ -37,8 +37,9 @@ Types live in `src/sync/protocol.ts`. All routes use JSON except attachment bodi
 | `GET /api/devices` | Authenticated `{ devices: SyncDevice[] }` |
 | `DELETE /api/devices/:id` | Revoke device session |
 | `POST /api/logout` | Revoke current device session |
-| `GET /api/snapshot` | Authenticated CloudSnapshot |
+| `GET /api/snapshot` | Authenticated CloudSnapshot; when the Worker advertises `snapshot_delta`, `?cursor=N` returns a paginated CloudSnapshotDelta if the cursor is within the server history, or a full snapshot if it is ahead |
 | `POST /api/sync` | Authenticated SyncRequest -> SyncResponse |
+| `GET /api/sync/watch` | Authenticated WebSocket when the Worker advertises `sync_watch`. Browser upgrades require same-origin Cookie authorization, desktop upgrades use a native Bearer credential |
 | `PUT /api/files/:id/content` | Explicit `X-Upload-Confirmed: true`, raw body and content type; immutable R2 version, publish metadata after success |
 | `GET /api/files/:id/content` | Authenticated current uploaded content |
 | `DELETE /api/files/:id/content` | Remove cloud availability; no local deletion |
@@ -72,6 +73,16 @@ Payloads mirror database rows except where explicitly narrowed. Each entity has 
 Remote application, cursor advancement and queue acknowledgements must be atomic. Pending unsent local changes must survive pulling newer server records. Parent deletion emits child tombstones. Reconnect and retries must be idempotent. Backup recovery suspends synchronization and re-establishes a baseline instead of replaying a rolled-back device identity/cursor.
 
 An existing desktop begins an explicit baseline session before sending its initial entities. While any baseline is incomplete, cloud recurrence generation is paused, including snapshot and scheduled paths. Only the importing authorized device may import existing occurrence identifiers. Completing all initial pages ends the baseline and hands future generation to the cloud. A lost connection must not let a half-imported series generate duplicate assignments.
+
+An authenticated pull with empty operations and no baseline command reads only the change page. A cursor at the server tip returns an empty page immediately. Web delta reads use the same pagination and include pending baseline metadata even when no entities changed. A browser merges the pages in cursor order, applies tombstones, and falls back to a full snapshot after five delta pages. Older clients continue to request full snapshots.
+
+Sync runs the recurrence planner in the mutation transaction when a new operation affects recurrence inputs or when the last active baseline completes. Scheduled triggers and full snapshot reads also check for due work. The planner selects the required entity types and fetches assignments by ID when a plan references or generates them.
+
+Desktop sync caches a validated health response for five minutes per active connection. Device authentication checks the stored authorization on every request and writes the device's last-seen timestamp at most every five minutes.
+
+The notification stream sends `{ cursor, baseline_changed? }` on connect and after committed entity or baseline changes. Clients use the existing paginated HTTP endpoints to fetch data. The first notice supplies the current cursor so a reconnect can catch up without a server-side notification log. A browser also refreshes baseline metadata after connecting. Replayed operations, empty pulls and rolled-back edits do not announce entity changes. Revoking a device closes its sockets with code `4401`.
+
+The Durable Object accepts sockets through the hibernation API and auto-responds to text `ping` with `pong`. Clients send a heartbeat after 45 seconds without a message, and retry failed connections with delays from 5 seconds to 5 minutes. Desktop clients wait 15 minutes before probing a Worker that lacks the route again. While the stream is healthy, desktop only checks its local outbox on the timer and the visible web page only pulls on change or explicit actions. If the connection or a catch-up read fails, HTTP polling resumes until recovery. Browser tabs close their socket when hidden.
 
 ### AI 服务商优先级
 

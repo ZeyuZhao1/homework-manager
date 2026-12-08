@@ -1,4 +1,4 @@
-import type { CloudSnapshot, EntityData, EntityType, SyncMutation, SyncOperation, SyncResponse } from './protocol'
+import type { CloudSnapshot, CloudSnapshotDelta, EntityData, EntityType, SyncEntity, SyncMutation, SyncOperation, SyncResponse } from './protocol'
 import { oversizedSyncTextField, syncLimits } from './protocol'
 import type { DriveFileInfo } from '../drive/types'
 import { driveFileUrl, validDriveId, validDriveKey } from '../drive/links'
@@ -53,13 +53,64 @@ async function request<T>(path: string, body?: unknown, method = body === undefi
 }
 function entities(type: EntityType) { return state.entities.filter(row => row.entity_type === type && row.data !== null).map(row => ({ ...row.data, id: row.entity_id })) as (EntityData & { id: string })[] }
 let snapshotRead: Promise<CloudSnapshot> | undefined
+let loaded = false
+let supportsDelta = false
+let supportsSyncWatch = false
+let snapshotGeneration = 0
+let requestRevision = 0
+let acceptedRevision = 0
+const entityKey = (row: SyncEntity) => `${row.entity_type}:${row.entity_id}`
+
+async function readSnapshot(): Promise<CloudSnapshot> {
+  const generation = snapshotGeneration
+  // Long absences can span many pages. Bound the number of round trips before taking a full snapshot.
+  const deltaLimit = 5
+  for (let page = 0; page <= deltaLimit; page++) {
+    const from = supportsDelta && loaded && page < deltaLimit ? state.cursor : undefined
+    const revision = ++requestRevision
+    const next = await request<CloudSnapshot | CloudSnapshotDelta>(from === undefined ? '/snapshot' : `/snapshot?cursor=${from}`)
+    if (generation !== snapshotGeneration) return state
+    const current = next.cursor > state.cursor || (next.cursor === state.cursor && revision > acceptedRevision)
+    if ('entities' in next) {
+      const reset = from !== undefined && next.cursor < from && state.cursor === from && revision > acceptedRevision
+      if (reset) snapshotGeneration++
+      if (!loaded || current || reset) {
+        state = next
+        loaded = true
+        acceptedRevision = Math.max(acceptedRevision, revision)
+      }
+      return state
+    }
+
+    let cursor = from
+    for (const change of next.changes) {
+      if (cursor === undefined || !Number.isSafeInteger(change.seq) || change.seq <= cursor) throw new Error('云端增量顺序无效，请重试')
+      cursor = change.seq
+    }
+    if (cursor !== next.cursor || (next.has_more && cursor === from)) throw new Error('云端增量游标无效，请重试')
+    if (current) {
+      let rows = state.entities
+      if (next.cursor > state.cursor) {
+        const indexed = new Map(rows.map(row => [entityKey(row), row]))
+        for (const change of next.changes) {
+          if (change.seq <= state.cursor) continue
+          const key = entityKey(change)
+          indexed.delete(key)
+          if (change.data !== null) indexed.set(key, change)
+        }
+        rows = [...indexed.values()]
+      }
+      state = { cursor: next.cursor, entities: rows, server_time: next.server_time, pending_baselines: next.pending_baselines }
+      acceptedRevision = Math.max(acceptedRevision, revision)
+    }
+    if (!next.has_more) return state
+  }
+  throw new Error('云端完整快照不可用，请重试')
+}
+
 function refresh(fresh = false): Promise<CloudSnapshot> {
   if (snapshotRead && !fresh) return snapshotRead
-  const work = request<CloudSnapshot>('/snapshot').then(next => {
-    // Request order does not determine freshness: an earlier request can read a later cursor.
-    if (next.cursor >= state.cursor) state = next
-    return state
-  })
+  const work = readSnapshot()
   snapshotRead = work
   const release = () => { if (snapshotRead === work) snapshotRead = undefined }
   void work.then(release, release)
@@ -278,8 +329,22 @@ async function pickFiles(): Promise<string[]> {
 const desktopOnly = async (): Promise<never> => { throw new Error('此功能需要桌面应用') }
 export const webSync = {
   get isCloud() { return cloud }, request, entities, mutate, patch, refresh, snapshot, pickFiles,
+  get supportsWatch() { return supportsSyncWatch },
+  get cursor() { return state.cursor },
   pendingBaselines() { return state.pending_baselines || [] },
-  async initialize() { if (import.meta.env.DEV) return false; cloud = true; await request('/health'); await refresh(true); return true },
+  async initialize() {
+    if (import.meta.env.DEV) return false
+    cloud = true
+    loaded = false
+    const generation = ++snapshotGeneration
+    const health = await request<{ capabilities?: { snapshot_delta?: boolean; sync_watch?: boolean } }>('/health')
+    if (generation === snapshotGeneration) {
+      supportsDelta = health.capabilities?.snapshot_delta === true
+      supportsSyncWatch = health.capabilities?.sync_watch === true
+    }
+    await refresh(true)
+    return true
+  },
   async uploadFile(id: string) { if (entities('file').find(row => row.id === id)?.drive_id) throw new Error('Drive 关联仅保存链接，不能上传文件内容'); let file = picked.get(id); if (!file) { const ids = await pickFiles(); file = ids[0] ? picked.get(ids[0]) : undefined } if (!file) throw new Error('未选择文件，未上传任何内容'); await upload(id, file) },
   aiFileSize(path: string) {
     const size = picked.get(path)?.size ?? existingFile(path)?.size

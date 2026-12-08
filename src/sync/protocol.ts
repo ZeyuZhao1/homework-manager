@@ -41,6 +41,12 @@ export interface CloudSnapshot {
   server_time: string
   pending_baselines?: { device_id: string; name: string; started_at: string }[]
 }
+export type CloudSnapshotDelta = Pick<CloudSnapshot, 'cursor' | 'server_time' | 'pending_baselines'> &
+  Pick<SyncResponse, 'changes' | 'has_more'>
+export interface SyncNotice {
+  cursor: number
+  baseline_changed?: boolean
+}
 export interface SyncDevice {
   id: string
   name: string

@@ -7,23 +7,35 @@ import { runRecurrence, recurringAction } from './recurrence'
 import { desktopAiConfig, handleAi } from './ai'
 import { appearanceAsset } from './appearance'
 import { CredentialError, canonicalAiTarget, readAiCredentialStatus, saveAiCredential, deleteAiCredential, upgradeAiCredential, type AiCredentialTarget } from './ai-credentials'
-import { syncLimits, type SyncRequest } from '../../src/sync/protocol'
+import { syncLimits, type EntityType, type SyncRequest } from '../../src/sync/protocol'
+import { SyncWatch } from './sync-watch'
+
+const recurrenceInputs = new Set<EntityType>(['semester','course','calendar','assignment','recurring_series','recurring_occurrence'])
 
 export class PersonalSpace extends DurableObject<Env> {
   private store:SqlEntityStore
   private auth:Auth
   private drive:Drive
-  constructor(ctx:DurableObjectState,env:Env){super(ctx,env);this.store=new SqlEntityStore(ctx.storage);this.auth=new Auth(ctx.storage,env);this.drive=new Drive(ctx,env);ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS active_baselines(device_id TEXT PRIMARY KEY,started_at INTEGER NOT NULL)')}
+  private watch:SyncWatch
+  constructor(ctx:DurableObjectState,env:Env){super(ctx,env);this.store=new SqlEntityStore(ctx.storage);this.auth=new Auth(ctx.storage,env);this.drive=new Drive(ctx,env);this.watch=new SyncWatch(ctx,()=>this.store.cursor());ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS active_baselines(device_id TEXT PRIMARY KEY,started_at INTEGER NOT NULL)')}
   private baselinePending(){return this.ctx.storage.sql.exec('SELECT device_id FROM active_baselines LIMIT 1').toArray().length>0}
-  async tick(){ if(!this.baselinePending())runRecurrence(this.store,new Date()) }
+  async tick(){ if(!this.baselinePending()&&runRecurrence(this.store,new Date()))this.watch.publish() }
+  webSocketMessage(socket:WebSocket) { socket.close(1008,'Only sync heartbeat is accepted') }
+  webSocketClose(socket:WebSocket,code:number) { socket.close(code===1005||code===1006?1000:code) }
+  private revokeDevice(id:string){
+    const baselineChanged=this.ctx.storage.sql.exec('DELETE FROM active_baselines WHERE device_id=? RETURNING device_id',id).toArray().length>0
+    const response=this.auth.revoke(id)
+    this.watch.revoke(id)
+    if(baselineChanged)this.watch.publish(undefined,true)
+    return response
+  }
   async fetch(request:Request):Promise<Response>{
     try{return await this.route(request)}catch(error){return json({error:error instanceof ApiError||error instanceof CredentialError?error.message:'Request failed'},error instanceof ApiError||error instanceof CredentialError?error.status:500)}
   }
   private async route(request:Request):Promise<Response>{
-    const path=new URL(request.url).pathname,method=request.method
+    const url=new URL(request.url),path=url.pathname,method=request.method
     const origin=request.headers.get('origin')
-    if(origin && origin!==new URL(request.url).origin && !['GET','HEAD'].includes(method))throw new ApiError(403,'Same-origin request required')
-    if(path==='/api/health'&&method==='GET')return json({protocol:1,service:'homework-personal-sync',capabilities:{course_paths:true,semester_archive:true,ai_provider_fallback:true,ai_desktop_proxy:true}})
+    if(origin && origin!==url.origin && !['GET','HEAD'].includes(method))throw new ApiError(403,'Same-origin request required')
     if(path==='/api/bootstrap'&&method==='POST')return this.auth.bootstrap(request)
     if(path==='/api/pair/start'&&method==='POST')return this.auth.start(request)
     if(path==='/api/pair/poll'&&method==='POST')return this.auth.poll(request)
@@ -33,28 +45,46 @@ export class PersonalSpace extends DurableObject<Env> {
     if(path==='/api/drive/callback'&&method==='GET')return this.drive.callback(request)
     const device=await this.auth.authenticate(request)
     if(!device)throw new ApiError(401,'Device authorization required')
+    if(path==='/api/sync/watch'&&method==='GET'){
+      if(request.headers.get('Upgrade')?.toLowerCase()!=='websocket')throw new ApiError(426,'WebSocket required')
+      if(origin!==url.origin && (origin!==null||device.client_type!=='desktop'||!/^Bearer \S+$/.test(request.headers.get('authorization')||'')))throw new ApiError(403,'Same-origin WebSocket required')
+      return this.watch.open(device.id)
+    }
     if(path.startsWith('/api/drive/'))return this.drive.route(request,device.id)
     const identity=path.match(/^\/api\/recovery\/(github|google)$/)
     if(identity&&method==='DELETE')return unlinkIdentity(this.auth,identity[1])
     if(path==='/api/pair/approve'&&method==='POST')return this.auth.approve(request)
     if(path==='/api/devices'&&method==='GET')return this.auth.list(device.id)
-    if(path==='/api/logout'&&method==='POST'){this.ctx.storage.sql.exec('DELETE FROM active_baselines WHERE device_id=?',device.id);return this.auth.revoke(device.id)}
+    if(path==='/api/logout'&&method==='POST')return this.revokeDevice(device.id)
     const revoke=path.match(/^\/api\/devices\/([\w-]+)$/)
-    if(revoke&&method==='DELETE'){this.ctx.storage.sql.exec('DELETE FROM active_baselines WHERE device_id=?',revoke[1]);return this.auth.revoke(revoke[1])}
+    if(revoke&&method==='DELETE')return this.revokeDevice(revoke[1])
     if(path==='/api/snapshot'&&method==='GET'){
-      await this.tick()
+      const rawCursor=url.searchParams.get('cursor')
+      const cursor=rawCursor===null?undefined:Number(rawCursor)
+      if(rawCursor!==null && (!/^\d+$/.test(rawCursor)||!Number.isSafeInteger(cursor)))throw new ApiError(400,'Invalid snapshot cursor')
+      const latest=cursor===undefined?undefined:this.store.cursor()
+      const incremental=cursor!==undefined&&latest!==undefined&&cursor<=latest
+      if(!incremental)await this.tick()
       const pending_baselines=this.ctx.storage.sql.exec('SELECT b.device_id,b.started_at,d.name FROM active_baselines b JOIN devices d ON d.id=b.device_id ORDER BY b.started_at,b.device_id').toArray().map(row=>({device_id:String(row.device_id),name:String(row.name),started_at:new Date(Number(row.started_at)).toISOString()}))
+      if(incremental){
+        const {cursor:next,changes,has_more,server_time}=this.store.syncPage(cursor,syncLimits.pageSize,[],latest)
+        return json({cursor:next,changes,has_more,server_time,pending_baselines})
+      }
       return json({...this.store.snapshot(),pending_baselines})
     }
     if(path==='/api/sync'&&method==='POST'){
       const input=await body(request) as unknown as SyncRequest
-      if(!Number.isSafeInteger(input.cursor)||input.cursor<0||input.cursor>this.store.cursor()||!Array.isArray(input.operations)||input.operations.length>syncLimits.maxOperations||input.operations.reduce((sum,op)=>sum+(Array.isArray(op?.changes)?op.changes.length:syncLimits.maxChanges+1),0)>syncLimits.maxChanges)throw new ApiError(400,'Invalid sync request')
+      const latest=this.store.cursor()
+      if(!Number.isSafeInteger(input.cursor)||input.cursor<0||input.cursor>latest||!Array.isArray(input.operations)||input.operations.length>syncLimits.maxOperations||input.operations.reduce((sum,op)=>sum+(Array.isArray(op?.changes)?op.changes.length:syncLimits.maxChanges+1),0)>syncLimits.maxChanges)throw new ApiError(400,'Invalid sync request')
       const baseline=input.baseline
       if(baseline!==undefined && (!['begin','complete'].includes(baseline)||device.client_type!=='desktop'||input.operations.length))throw new ApiError(400,'Invalid baseline request')
+      const limit = Math.min(syncLimits.pageSize, Math.max(1, Number.isSafeInteger(input.limit) ? input.limit! : syncLimits.pageSize))
+      if(baseline===undefined && !input.operations.length)return json(this.store.syncPage(input.cursor,limit,[],latest))
       // Entire batch either commits or rolls back. The operation ledger, entity fields and sequence share the transaction.
       const hadSemester=this.ctx.storage.sql.exec("SELECT id FROM entities WHERE type='semester' AND data IS NOT NULL LIMIT 1").toArray().length>0
-      const limit = Math.min(syncLimits.pageSize, Math.max(1, Number.isSafeInteger(input.limit) ? input.limit! : syncLimits.pageSize))
-      const page = this.ctx.storage.transactionSync(()=>{
+      const { page, baselineChanged } = this.ctx.storage.transactionSync(()=>{
+        let recurrenceNeeded=false
+        let baselineChanged=baseline==='begin'
         if(baseline==='begin')this.ctx.storage.sql.exec('INSERT INTO active_baselines(device_id,started_at) VALUES(?,?) ON CONFLICT(device_id) DO UPDATE SET started_at=excluded.started_at',device.id,Date.now())
         const importing=this.ctx.storage.sql.exec('SELECT device_id FROM active_baselines WHERE device_id=?',device.id).toArray().length>0
         for(const op of input.operations){
@@ -82,15 +112,28 @@ export class PersonalSpace extends DurableObject<Env> {
             }
           }
           this.store.commit(op.operation_id,changes)
+          recurrenceNeeded ||= changes.some(change=>recurrenceInputs.has(change.entity_type)||
+            (change.entity_type==='module_state'&&change.entity_id==='builtin.assignment.recurring'))
         }
         if(hadSemester&&!this.ctx.storage.sql.exec("SELECT id FROM entities WHERE type='semester' AND data IS NOT NULL LIMIT 1").toArray().length)throw new ApiError(409,'At least one semester must remain')
-        if(baseline==='complete')this.ctx.storage.sql.exec('DELETE FROM active_baselines WHERE device_id=?',device.id)
-        if(!this.baselinePending())try{runRecurrence(this.store,new Date())}catch{throw new ApiError(400,'Invalid recurrence configuration')}
-        return this.store.syncPage(input.cursor, limit, input.operations.map(op=>op.operation_id))
+        if(baseline==='complete'){
+          baselineChanged=this.ctx.storage.sql.exec('DELETE FROM active_baselines WHERE device_id=? RETURNING device_id',device.id).toArray().length>0
+          recurrenceNeeded=baselineChanged
+        }
+        if(recurrenceNeeded&&!this.baselinePending())try{runRecurrence(this.store,new Date())}catch{throw new ApiError(400,'Invalid recurrence configuration')}
+        return {page:this.store.syncPage(input.cursor,limit,input.operations.map(op=>op.operation_id)),baselineChanged}
       })
+      this.watch.publish(latest,baselineChanged)
       return json(page)
     }
-    if(path==='/api/recurring/action'&&method==='POST'){if(this.baselinePending())throw new ApiError(409,'Desktop baseline upload is pending');const input=await body(request);try{return json(recurringAction(this.store,input,new Date()))}catch{throw new ApiError(400,'Invalid recurrence action')}}
+    if(path==='/api/recurring/action'&&method==='POST'){
+      if(this.baselinePending())throw new ApiError(409,'Desktop baseline upload is pending')
+      const input=await body(request),previous=this.store.cursor()
+      let result
+      try{result=recurringAction(this.store,input,new Date())}catch{throw new ApiError(400,'Invalid recurrence action')}
+      this.watch.publish(previous)
+      return json(result)
+    }
     const desktopAiConfigRequest=path==='/api/ai/desktop/config'&&method==='GET'
     const desktopAiAnalyzeRequest=path==='/api/ai/desktop/analyze'&&method==='POST'
     if(desktopAiConfigRequest||desktopAiAnalyzeRequest){
@@ -142,10 +185,11 @@ export class PersonalSpace extends DurableObject<Env> {
         const next=`content/${id}/${crypto.randomUUID()}`,mime=request.headers.get('content-type')??'application/octet-stream'
         await this.env.FILES.put(next,content,{httpMetadata:{contentType:mime}})
         try{this.store.setFileVersion(id,next,mime,content.byteLength)}catch(error){await this.env.FILES.delete(next);throw error}
+        this.watch.publish()
         if(typeof version==='string')await this.env.FILES.delete(version)
         return json({uploaded:true,cloud_version:next})
       }
-      if(method==='DELETE'){this.store.setFileVersion(id,null);if(typeof version==='string')await this.env.FILES.delete(version);return json({removed:true})}
+      if(method==='DELETE'){this.store.setFileVersion(id,null);this.watch.publish();if(typeof version==='string')await this.env.FILES.delete(version);return json({removed:true})}
     }
     if(path==='/api/ai/analyze'&&method==='POST')return handleAi(request,this.env,this.store)
     throw new ApiError(404,'API route not found')
@@ -155,10 +199,12 @@ export default {
   async fetch(request:Request,env:Env):Promise<Response>{
     const url=new URL(request.url)
     if(url.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(url.hostname))return json({error:'HTTPS required'},400)
+    if(url.pathname==='/api/health'&&request.method==='GET')return json({protocol:1,service:'homework-personal-sync',capabilities:{course_paths:true,semester_archive:true,ai_provider_fallback:true,ai_desktop_proxy:true,snapshot_delta:true,sync_watch:true}})
     if(url.pathname==='/api'||url.pathname.startsWith('/api/'))return env.SPACE.getByName(env.SPACE_NAME??'personal').fetch(request)
     const asset = await appearanceAsset(request,env.ASSETS)
     const response = new Response(asset.body, asset)
-    response.headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+    const socketOrigin=url.origin.replace(/^http/,'ws')
+    response.headers.set('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ${socketOrigin}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`)
     response.headers.set('Referrer-Policy', 'no-referrer')
     response.headers.set('X-Content-Type-Options', 'nosniff')
     return response

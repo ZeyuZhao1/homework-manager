@@ -1,12 +1,18 @@
 //! Optional, explicit personal synchronization. Payloads are constructed from a fixed whitelist.
+pub(crate) mod watch;
+
 use crate::db::AppState;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
+    future::Future,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
 };
 use tauri::State;
 
@@ -15,7 +21,9 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_FIELD_CODE_UNITS: usize = 100_000;
 const DEFAULT_PAGE_LIMIT: usize = 500;
 const RESPONSE_TOO_LARGE: &str = "同步响应超出大小限制";
+const CAPABILITIES_TTL: Duration = Duration::from_secs(5 * 60);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static SYNC_CAPABILITIES: Mutex<Option<CachedCapabilities>> = Mutex::new(None);
 struct Running;
 impl Drop for Running {
     fn drop(&mut self) {
@@ -1064,6 +1072,9 @@ pub fn sync_set_enabled(state: State<'_, AppState>, enabled: bool) -> Result<Sta
         let mut conn = state.db.lock().map_err(|_| "数据库繁忙")?;
         configure_enabled(&mut conn, enabled)?;
     }
+    if !enabled {
+        watch::stop(None);
+    }
     status(&state)
 }
 fn configure_enabled(conn: &mut Connection, enabled: bool) -> Result<(), String> {
@@ -1507,14 +1518,67 @@ fn replay_active(
     Ok(())
 }
 
-fn supports_course_paths(health: &Value) -> bool {
-    health.get("service").and_then(Value::as_str) == Some("homework-personal-sync")
-        && health.pointer("/capabilities/course_paths").and_then(Value::as_bool) == Some(true)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SyncCapabilities {
+    course_paths: bool,
+    ai_routing: bool,
+    semester_archive: bool,
 }
 
-fn supports_ai_provider_fallback(health: &Value) -> bool {
-    health.get("service").and_then(Value::as_str) == Some("homework-personal-sync")
-        && health.pointer("/capabilities/ai_provider_fallback").and_then(Value::as_bool) == Some(true)
+impl SyncCapabilities {
+    fn from_health(health: &Value) -> Option<Self> {
+        if health.get("service").and_then(Value::as_str) != Some("homework-personal-sync")
+            || health.get("protocol").and_then(Value::as_u64) != Some(1)
+        {
+            return None;
+        }
+        let supported = |path| health.pointer(path).and_then(Value::as_bool) == Some(true);
+        Some(Self {
+            course_paths: supported("/capabilities/course_paths"),
+            ai_routing: supported("/capabilities/ai_provider_fallback"),
+            semester_archive: supported("/capabilities/semester_archive"),
+        })
+    }
+}
+
+struct CachedCapabilities {
+    server_url: String,
+    device_id: String,
+    checked_at: Instant,
+    capabilities: SyncCapabilities,
+}
+
+async fn sync_capabilities(
+    cache: &Mutex<Option<CachedCapabilities>>,
+    config: &Config,
+    probe: impl Future<Output = Result<Value, String>>,
+) -> SyncCapabilities {
+    if let Ok(cache) = cache.lock() {
+        if let Some(entry) = cache.as_ref().filter(|entry| {
+            entry.server_url == config.server_url
+                && entry.device_id == config.device_id
+                && entry.checked_at.elapsed() < CAPABILITIES_TTL
+        }) {
+            return entry.capabilities;
+        }
+    }
+
+    // Keep the legacy fallback for unreachable or incompatible servers. Retry on the next round.
+    let Ok(health) = probe.await else {
+        return SyncCapabilities::default();
+    };
+    let Some(capabilities) = SyncCapabilities::from_health(&health) else {
+        return SyncCapabilities::default();
+    };
+    if let Ok(mut cache) = cache.lock() {
+        *cache = Some(CachedCapabilities {
+            server_url: config.server_url.clone(),
+            device_id: config.device_id.clone(),
+            checked_at: Instant::now(),
+            capabilities,
+        });
+    }
+    capabilities
 }
 
 fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
@@ -1770,10 +1834,16 @@ async fn request_sync_page(
 
 async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String> {
     ensure_active(state, config)?;
-    let health = request(config, reqwest::Method::GET, "/api/health", None, false).await.ok();
-    let course_paths = health.as_ref().is_some_and(supports_course_paths);
-    let ai_routing = health.as_ref().is_some_and(supports_ai_provider_fallback);
-    let semester_archive = health.as_ref().and_then(|health| health.pointer("/capabilities/semester_archive")).and_then(Value::as_bool) == Some(true);
+    let SyncCapabilities {
+        course_paths,
+        ai_routing,
+        semester_archive,
+    } = sync_capabilities(
+        &SYNC_CAPABILITIES,
+        config,
+        request(config, reqwest::Method::GET, "/api/health", None, false),
+    )
+    .await;
     let mut page_limit = DEFAULT_PAGE_LIMIT;
     for round in 0..100 {
         ensure_active(state, config)?;
@@ -1971,6 +2041,7 @@ pub async fn sync_recurring_action(
     Ok(value)
 }
 fn disconnect(state: &AppState) -> Result<(), String> {
+    watch::stop(None);
     let c = read_device_config(state)?;
     let service_path = service_config_path(state)?;
     if !service_path.exists() {
@@ -2192,6 +2263,64 @@ pub async fn sync_remove_cloud_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capabilities_are_cached_only_for_a_valid_response_on_the_current_connection() {
+        tauri::async_runtime::block_on(async {
+            let cache = Mutex::new(None);
+            let mut config = Config {
+                server_url: "https://sync.example.test".into(),
+                device_id: "desktop-a".into(),
+                ..Config::default()
+            };
+            let health = || async {
+                Ok(json!({
+                    "service":"homework-personal-sync","protocol":1,
+                    "capabilities":{"course_paths":true,"ai_provider_fallback":true,"semester_archive":true}
+                }))
+            };
+            let expected = SyncCapabilities {
+                course_paths: true,
+                ai_routing: true,
+                semester_archive: true,
+            };
+            assert_eq!(sync_capabilities(&cache, &config, health()).await, expected);
+            assert_eq!(
+                sync_capabilities(&cache, &config, async { panic!("cache hit should skip the probe") }).await,
+                expected
+            );
+
+            cache.lock().unwrap().as_mut().unwrap().checked_at -= CAPABILITIES_TTL;
+            assert_eq!(
+                sync_capabilities(&cache, &config, async { Err("unreachable".into()) }).await,
+                SyncCapabilities::default()
+            );
+            assert_eq!(sync_capabilities(&cache, &config, health()).await, expected);
+
+            for (server_url, device_id) in [
+                ("https://other.example.test", "desktop-a"),
+                ("https://sync.example.test", "desktop-b"),
+            ] {
+                config.server_url = server_url.into();
+                config.device_id = device_id.into();
+                assert_eq!(
+                    sync_capabilities(&cache, &config, async { Ok(json!({"protocol":1})) }).await,
+                    SyncCapabilities::default()
+                );
+            }
+            assert_eq!(
+                sync_capabilities(&cache, &config, async {
+                    Ok(json!({"service":"homework-personal-sync","protocol":1}))
+                }).await,
+                SyncCapabilities::default()
+            );
+            assert_eq!(
+                sync_capabilities(&cache, &config, async { panic!("legacy capabilities should also be cached") }).await,
+                SyncCapabilities::default()
+            );
+        });
+    }
+
     fn database() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON;
@@ -2393,8 +2522,13 @@ mod tests {
 
         let queued = pending(&conn, 100).unwrap();
         let mut legacy = queued.clone();
-        assert!(!supports_course_paths(&json!({"service":"homework-personal-sync","protocol":1})));
-        assert!(supports_course_paths(&json!({"service":"homework-personal-sync","capabilities":{"course_paths":true}})));
+        assert_eq!(
+            SyncCapabilities::from_health(&json!({"service":"homework-personal-sync","protocol":1})),
+            Some(SyncCapabilities::default())
+        );
+        assert!(SyncCapabilities::from_health(&json!({
+            "service":"homework-personal-sync","protocol":1,"capabilities":{"course_paths":true}
+        })).unwrap().course_paths);
         prepare_wire_operations(&mut legacy, false);
         assert_eq!(legacy[0].operation_id, queued[0].operation_id);
         let file = legacy[0].changes[0].data.clone().unwrap();

@@ -1,5 +1,6 @@
 import { ApiError } from './store'
 import type { SyncDevice } from '../../src/sync/protocol'
+const LAST_SEEN_INTERVAL_MS = 5 * 60_000
 export const json=(data:unknown,status=200,headers?:HeadersInit)=>Response.json(data,{status,headers:{'Cache-Control':'no-store',...headers}})
 export const secret=()=>crypto.randomUUID()+crypto.randomUUID()
 export async function secretMatches(a:string,b:string){const encoder=new TextEncoder();const [left,right]=await Promise.all([crypto.subtle.digest('SHA-256',encoder.encode(a)),crypto.subtle.digest('SHA-256',encoder.encode(b))]);return crypto.subtle.timingSafeEqual(left,right)}
@@ -28,7 +29,11 @@ export class Auth {
     if(!row){if(optional)return;throw new ApiError(401,'Device authorization required')}
     // Cookie mutations require a same-origin browser request. Bearer clients do not use ambient authority.
     if(!bearer && !['GET','HEAD'].includes(request.method) && request.headers.get('origin')!==new URL(request.url).origin) throw new ApiError(403,'Same-origin request required')
-    this.sql.exec('UPDATE devices SET last_seen_at=? WHERE id=?',new Date().toISOString(),row.id)
+    const now=Date.now(),lastSeen=Date.parse(String(row.last_seen_at))
+    if(!Number.isFinite(lastSeen)||now-lastSeen>=LAST_SEEN_INTERVAL_MS){
+      row.last_seen_at=new Date(now).toISOString()
+      this.sql.exec('UPDATE devices SET last_seen_at=? WHERE id=?',row.last_seen_at,row.id)
+    }
     return this.device(row)
   }
   async rate(request:Request,category:string) { const key=await hash(`${category}:${request.headers.get('CF-Connecting-IP')??'local'}`),bucket=Math.floor(Date.now()/60000);this.storage.transactionSync(()=>{const row=this.sql.exec('SELECT * FROM rates WHERE key=?',key).toArray()[0];if(row?.bucket===bucket && Number(row.count)>=(category==='pair-poll'?120:12))throw new ApiError(429,'Try again later');this.sql.exec('INSERT INTO rates(key,bucket,count) VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET bucket=excluded.bucket,count=CASE WHEN rates.bucket=excluded.bucket THEN rates.count+1 ELSE 1 END',key,bucket);this.sql.exec('DELETE FROM rates WHERE bucket<?',bucket-2)}) }

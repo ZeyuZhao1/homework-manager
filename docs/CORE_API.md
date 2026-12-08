@@ -513,6 +513,8 @@ try {
 | `sync_bootstrap` | `serverUrl,deviceName,bootstrapSecret`，首台设备初始化；Secret 不持久化 |
 | `sync_set_enabled` | `enabled`，首次显式开启采集基线；关闭停止同步请求 |
 | `sync_now` | 推送有序幂等操作、分页拉取、原子回放、确认队列；基线 begin/complete 保护周期迁移 |
+| `sync_watch_start` | `id, events`，由已启用同步的桌面原生层打开通知连接；Tauri Channel 发送 `{ type: "notice", cursor }` 或 `{ type: "closed", reason }` |
+| `sync_watch_stop` | `id`，终止对应的通知连接；暂停同步和断开授权也会终止连接 |
 | `sync_devices` | 联网查询授权设备，只有明确操作或已开启同步时调用 |
 | `sync_approve_pair` | `code`，已授权设备批准新设备 |
 | `sync_revoke_device` | `deviceId`，撤销指定设备，释放其待完成基线保护 |

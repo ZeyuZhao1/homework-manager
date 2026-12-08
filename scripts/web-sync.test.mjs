@@ -11,7 +11,7 @@ const driveLinks = moduleUrl(compile(await readFile(new URL('../src/drive/links.
 const adapter = compile((await readFile(new URL('../src/sync/web.ts', import.meta.url), 'utf8')).replace('import.meta.env.DEV', 'false')).replace(/from ['"]\.\/protocol['"]/g, `from '${protocol}'`).replace(/from ['"]\.\.\/drive\/links['"]/g, `from '${driveLinks}'`)
 let instance = 0
 
-async function fixture(t) {
+async function fixture(t, { delta = false } = {}) {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const window = new EventTarget()
   window.confirm = () => false
@@ -27,7 +27,7 @@ async function fixture(t) {
     assert.ok(url.startsWith('/api/'), 'browser endpoints must remain same origin')
     assert.equal(init.credentials, 'same-origin')
     if (server.unauthorized) return Response.json({ error: 'Session required' }, { status: 401 })
-    if (url === '/api/health') return Response.json({ protocol: 1 })
+    if (url === '/api/health') return Response.json({ protocol: 1, capabilities: { snapshot_delta: delta } })
     if (url === '/api/snapshot') return Response.json({ cursor: server.cursor, entities: server.rows, server_time: '2026-10-28T12:00:00Z' })
     if (url === '/api/sync') {
       const input = JSON.parse(init.body)
@@ -55,6 +55,54 @@ async function fixture(t) {
   await api.webSync.initialize()
   return { ...api, server, window }
 }
+
+test('incremental snapshots page through changes and apply tombstones without another full download', async t => {
+  const { webSync } = await fixture(t, { delta: true })
+  const requests = []
+  const baselines = [{ device_id: 'desktop', name: 'Desktop', started_at: '2026-10-28T12:00:00Z' }]
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    if (url === '/api/snapshot?cursor=1') return Response.json({
+      cursor: 2, has_more: true, server_time: '', pending_baselines: baselines,
+      changes: [{ entity_type: 'assignment', entity_id: 'a1', data: null, seq: 2 }],
+    })
+    if (url === '/api/snapshot?cursor=2') return Response.json({
+      cursor: 3, has_more: false, server_time: '', pending_baselines: baselines,
+      changes: [{ entity_type: 'course', entity_id: 'c1', data: { name: 'Updated', semester_id: 's1' }, seq: 3 }],
+    })
+    if (url === '/api/snapshot?cursor=3') return Response.json({
+      cursor: 3, has_more: false, server_time: '', pending_baselines: [], changes: [],
+    })
+    throw new Error(`Unexpected request ${url}`)
+  })
+  await webSync.refresh()
+  assert.deepEqual(webSync.snapshot().assignments, [])
+  assert.equal(webSync.snapshot().courses[0].name, 'Updated')
+  assert.deepEqual(webSync.pendingBaselines(), baselines)
+  await webSync.refresh()
+  assert.deepEqual(webSync.pendingBaselines(), [])
+  assert.deepEqual(requests, ['/api/snapshot?cursor=1', '/api/snapshot?cursor=2', '/api/snapshot?cursor=3'])
+})
+
+test('a restored server can replace the browser cursor without a late response reapplying old data', async t => {
+  const { webSync } = await fixture(t, { delta: true })
+  let finishOld
+  const pending = new Promise(resolve => { finishOld = resolve })
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, '/api/snapshot?cursor=1')
+    if (++requests === 1) return pending
+    return Response.json({ cursor: 0, entities: [], server_time: '' })
+  })
+  const earlier = webSync.refresh()
+  assert.equal((await webSync.refresh(true)).cursor, 0)
+  finishOld(Response.json({
+    cursor: 2, has_more: false, server_time: '',
+    changes: [{ entity_type: 'assignment', entity_id: 'a1', data: { title: 'Obsolete' }, seq: 2 }],
+  }))
+  assert.equal((await earlier).cursor, 0)
+  assert.deepEqual(webSync.snapshot().assignments, [])
+})
 
 test('cloud snapshot preserves domain records while local directories stay empty', async t => {
   const { cloudService, webSync } = await fixture(t)

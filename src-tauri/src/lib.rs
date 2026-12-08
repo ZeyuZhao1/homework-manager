@@ -56,6 +56,8 @@ pub fn run() {
             sync::sync_bootstrap,
             sync::sync_set_enabled,
             sync::sync_now,
+            sync::watch::sync_watch_start,
+            sync::watch::sync_watch_stop,
             sync::sync_devices,
             sync::sync_approve_pair,
             sync::sync_revoke_device,

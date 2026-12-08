@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { on, once } from 'node:events'
+import { get } from 'node:http'
 let process,base,token,temp
 const bootstrap='integration-only-ephemeral-bootstrap'
 async function api(path,options={}){const {auth=token,body,method='GET',headers={}}=options;return fetch(base+path,{method,headers:{...auth?{Authorization:`Bearer ${auth}`}:{},...body!==undefined?{'Content-Type':'application/json'}:{},...headers},body:body===undefined?undefined:JSON.stringify(body)})}
@@ -18,12 +20,14 @@ before(async()=>{
 })
 after(async()=>{process?.kill('SIGTERM');if(process)await new Promise(resolve=>process.once('exit',resolve));await rm(temp,{recursive:true,force:true})})
 test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades, uploads and revocation',async()=>{
- assert.deepEqual((await (await api('/api/health',{auth:null})).json()).capabilities,{course_paths:true,semester_archive:true,ai_provider_fallback:true,ai_desktop_proxy:true})
+ assert.deepEqual((await (await api('/api/health',{auth:null})).json()).capabilities,{course_paths:true,semester_archive:true,ai_provider_fallback:true,ai_desktop_proxy:true,snapshot_delta:true,sync_watch:true})
  assert.equal((await api('/api/snapshot',{auth:null})).status,401)
+ assert.equal((await api('/api/snapshot?cursor=0',{auth:null})).status,401)
  const publicProviders=await(await api('/api/recovery/providers',{auth:null})).json();assert.deepEqual(publicProviders,{providers:[{id:'github',enabled:false},{id:'google',enabled:false}]})
  assert.equal((await api('/api/recovery/github',{auth:null,method:'DELETE'})).status,401)
  assert.equal((await api('/api/bootstrap',{auth:null,method:'POST',body:{bootstrap_secret:'wrong',device_name:'local',client_type:'desktop'}})).status,403)
  let r=await api('/api/bootstrap',{auth:null,method:'POST',body:{bootstrap_secret:bootstrap,device_name:'local',client_type:'desktop'}});assert.equal(r.status,200);const owner=await r.json();token=owner.token;assert.ok(token)
+ assert.equal((await(await api('/api/devices')).json()).devices[0].last_seen_at,owner.device.last_seen_at)
  assert.deepEqual(await(await api('/api/recovery/providers')).json(),{providers:[{id:'github',enabled:false,bound:false},{id:'google',enabled:false,bound:false}]})
  assert.equal((await api('/api/recovery/github',{method:'DELETE'})).status,200)
  assert.equal((await api('/api/bootstrap',{auth:null,method:'POST',body:{bootstrap_secret:bootstrap,device_name:'again',client_type:'desktop'}})).status,409)
@@ -33,6 +37,12 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  r=await api('/api/pair/poll',{auth:null,method:'POST',body:pair});assert.equal((await r.json()).state,'expired')
  let result=await sync([op('create-sem','semester','s',{name:'First'}),op('create-course','course','c',{semester_id:'s',name:'Course',code:'X'}),op('create-assignment','assignment','a',{course_id:'c',title:'A',status:'todo'})]);assert.equal(result.status,200)
  let cursor=result.data.cursor
+ let delta=await(await api('/api/snapshot?cursor=0')).json()
+ assert.deepEqual(delta.changes.map(row=>row.entity_id),['s','c','a'])
+ assert.equal(delta.cursor,cursor);assert.equal(delta.has_more,false);assert.equal(delta.entities,undefined)
+ assert.deepEqual((await(await api(`/api/snapshot?cursor=${cursor}`)).json()).changes,[])
+ assert.equal((await api('/api/snapshot?cursor=-1')).status,400)
+ assert.equal((await(await api('/api/snapshot?cursor=99999')).json()).entities.length,3)
  assert.equal((await sync([op('bad-archive','semester','s',{archived:7})],cursor)).status,400)
  result=await sync([op('archive-sem','semester','s',{archived:1})],cursor)
  assert.equal(result.status,200,JSON.stringify(result.data))
@@ -84,6 +94,8 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  // A paginated first desktop baseline pauses snapshot scheduling and preserves legacy occurrence IDs.
  let baselineResponse=await api('/api/sync',{method:'POST',body:{cursor:0,operations:[],baseline:'begin'}});assert.equal(baselineResponse.status,200)
  snapshot=await(await api('/api/snapshot')).json();assert.equal(snapshot.pending_baselines.length,1);assert.equal(snapshot.pending_baselines[0].device_id,owner.device.id);assert.equal(snapshot.pending_baselines[0].name,'local');assert.ok(Number.isFinite(Date.parse(snapshot.pending_baselines[0].started_at)))
+ delta=await(await api(`/api/snapshot?cursor=${snapshot.cursor}`)).json()
+ assert.deepEqual(delta.changes,[]);assert.deepEqual(delta.pending_baselines,snapshot.pending_baselines)
  assert.equal((await api('/api/recurring/action',{method:'POST',body:{action:'generate'}})).status,409)
  const recurrence={course_id:'c',name:'Migrated',title_template:'Item {num}',rule_json:JSON.stringify({version:1,kind:'custom_dates',dates:['2025-01-01T09:00:00','2025-01-02T09:00:00']}),due_rule_json:JSON.stringify({version:1,kind:'none'}),max_occurrences:2,status:'active',timezone:'UTC'}
  result=await sync([op('series-import','recurring_series','legacy-series',recurrence)]);assert.equal(result.status,200)
@@ -93,6 +105,7 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  assert.equal((await sync([op('node-import-2','recurring_occurrence','old-node-two',{series_id:'legacy-series',sequence_no:2,scheduled_at:'2025-01-02T09:00:00',due_at:null,state:'planned',assignment_id:null,overridden:0})])).status,200)
  snapshot=await(await api('/api/snapshot')).json();assert.equal(snapshot.entities.filter(e=>e.entity_type==='assignment'&&e.data).length,1)
  baselineResponse=await api('/api/sync',{method:'POST',body:{cursor:0,operations:[],baseline:'complete'}});assert.equal(baselineResponse.status,200)
+ assert.ok((await baselineResponse.json()).changes.some(row=>row.entity_id==='assignment:old-node-two'))
  snapshot=await(await api('/api/snapshot')).json();assert.equal(snapshot.entities.filter(e=>e.entity_type==='assignment'&&e.data).length,2);assert.equal(snapshot.entities.find(e=>e.entity_id==='old-node').data.assignment_id,'a');assert.ok(snapshot.entities.find(e=>e.entity_id==='old-node-two').data.assignment_id)
  assert.deepEqual(snapshot.pending_baselines,[])
  // Every change page is ordered and resumable, including changes made during a baseline.
@@ -184,7 +197,28 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  snapshot=await(await api('/api/snapshot')).json();for(const id of ['s','c','a'])assert.equal(snapshot.entities.find(e=>e.entity_id===id).data,null)
  assert.equal(snapshot.entities.find(e=>e.entity_id==='map').data,null);assert.ok(snapshot.entities.find(e=>e.entity_id==='source-ignore').data)
  assert.equal((await api('/api/sync',{auth:paired.token,method:'POST',body:{cursor:0,operations:[],baseline:'begin'}})).status,200)
+ // Leave overdue work behind when a different device abandons its baseline.
+ const scheduledPlan={...recurrence,course_id:'scheduled-course',max_occurrences:1,rule_json:JSON.stringify({version:1,kind:'custom_dates',dates:['2025-01-01T09:00:00']})}
+ const seed=await sync([op('scheduled-course','course','scheduled-course',{semester_id:'retained',name:'Scheduled'}),op('scheduled-plan','recurring_series','scheduled-plan',scheduledPlan)],snapshot.cursor)
+ assert.equal(seed.status,200)
  assert.equal((await api(`/api/devices/${paired.device.id}`,{method:'DELETE'})).status,200)
+ const poll=await sync([],seed.data.cursor)
+ assert.equal(poll.status,200)
+ assert.deepEqual(poll.data.changes,[])
+ const unrelated=await sync([op('unrelated-setting','setting','naming_template',{value:'{name}'})],poll.data.cursor)
+ assert.equal(unrelated.status,200)
+ assert.deepEqual(unrelated.data.changes.map(row=>row.entity_type),['setting'])
+ const replay=await sync([op('scheduled-plan','recurring_series','scheduled-plan',scheduledPlan)],unrelated.data.cursor)
+ assert.equal(replay.status,200)
+ assert.deepEqual(replay.data.changes,[])
+ const scheduled=await fetch(base+'/cdn-cgi/local/scheduled?cron='+encodeURIComponent('*/15 * * * *'))
+ assert.equal(scheduled.status,200,await scheduled.text())
+ const generatedByCron=await sync([],replay.data.cursor)
+ assert.equal(generatedByCron.status,200)
+ assert.ok(generatedByCron.data.changes.some(row=>row.entity_id==='assignment:recurring:scheduled-plan:1'),JSON.stringify(generatedByCron.data.changes.map(row=>row.entity_id)))
+ const generatedOnEdit=await sync([op('immediate-plan','recurring_series','immediate-plan',scheduledPlan)],generatedByCron.data.cursor)
+ assert.equal(generatedOnEdit.status,200)
+ assert.ok(generatedOnEdit.data.changes.some(row=>row.entity_id==='assignment:recurring:immediate-plan:1'))
  assert.deepEqual((await(await api('/api/snapshot')).json()).pending_baselines,[])
  assert.equal((await api('/api/snapshot',{auth:paired.token})).status,401)
  assert.equal((await api('/api/does-not-exist')).status,404)
@@ -249,9 +283,49 @@ test('local Durable Object: authorization, pairing, receipt LWW, dedup, cascades
  assert.equal((await sync([op('system-appearance','setting','theme',{value:'system'})])).status,200)
  assert.equal((await(await api('/api/snapshot')).json()).entities.find(row=>row.entity_type==='setting'&&row.entity_id==='theme').data.value,'system')
  assert.equal((await sync([op('invalid-appearance','setting','theme',{value:'unexpected-css'})])).status,400)
- assert.equal((await api('/api/sync',{method:'POST',body:{cursor:0,operations:[],baseline:'begin'}})).status,200)
- assert.equal((await api('/api/logout',{method:'POST'})).status,200)
- assert.deepEqual((await(await api('/api/snapshot',{auth:null,headers:{Cookie:cookie}})).json()).pending_baselines,[])
+ const watchUrl=base.replace(/^http/,'ws')+'/api/sync/watch'
+ assert.equal((await api('/api/sync/watch',{auth:null})).status,401)
+ assert.equal((await api('/api/sync/watch')).status,426)
+ const crossOrigin=await new Promise((resolve,reject)=>{
+   get(base+'/api/sync/watch',{headers:{Cookie:multiCookie,Origin:'https://cross-origin.example',Upgrade:'websocket',Connection:'Upgrade','Sec-WebSocket-Version':'13','Sec-WebSocket-Key':'dGhlIHNhbXBsZSBub25jZQ=='}},response=>{
+     response.resume()
+     resolve(response.statusCode)
+   }).on('error',reject).on('upgrade',(_response,socket)=>{socket.destroy();resolve(101)})
+ })
+ assert.equal(crossOrigin,403)
+ const desktop=new WebSocket(watchUrl,{headers:{Authorization:`Bearer ${token}`}})
+ const browser=new WebSocket(watchUrl,{headers:{Cookie:multiCookie,Origin:base}})
+ const signal=AbortSignal.timeout(12_000)
+ const desktopFeed=on(desktop,'message',{signal}),browserFeed=on(browser,'message',{signal})
+ const message=async feed=>(await feed.next()).value[0].data
+ try {
+   const connected=JSON.parse(await message(desktopFeed))
+   assert.deepEqual(JSON.parse(await message(browserFeed)),connected)
+   assert.deepEqual(Object.keys(connected).sort(),['baseline_changed','cursor'])
+   assert.equal((await sync([],connected.cursor)).status,200)
+   desktop.send('ping')
+   assert.equal(await message(desktopFeed),'pong','empty pulls do not notify subscribers')
+   assert.equal((await sync([op('watch-rollback','assignment','invalid-watch-assignment',{course_id:'missing',title:'Invalid'})],connected.cursor)).status,400)
+   desktop.send('ping')
+   assert.equal(await message(desktopFeed),'pong','rolled back writes do not notify subscribers')
+   const change=await sync([op('watch-commit','setting','theme',{value:'dark'})],connected.cursor)
+   assert.equal(change.status,200)
+   assert.deepEqual(JSON.parse(await message(desktopFeed)),{cursor:change.data.cursor})
+   assert.deepEqual(JSON.parse(await message(browserFeed)),{cursor:change.data.cursor})
+   assert.deepEqual((await(await api(`/api/snapshot?cursor=${connected.cursor}`,{auth:null,headers:{Cookie:multiCookie}})).json()).changes.map(row=>row.data),[{value:'dark'}])
+   assert.equal((await api('/api/sync',{method:'POST',body:{cursor:change.data.cursor,operations:[],baseline:'begin'}})).status,200)
+   assert.deepEqual(JSON.parse(await message(browserFeed)),{cursor:change.data.cursor,baseline_changed:true})
+   const closed=once(desktop,'close',{signal})
+   assert.equal((await api('/api/logout',{method:'POST'})).status,200)
+   assert.equal((await closed)[0].code,4401)
+   assert.deepEqual(JSON.parse(await message(browserFeed)),{cursor:change.data.cursor,baseline_changed:true})
+   assert.deepEqual((await(await api('/api/snapshot',{auth:null,headers:{Cookie:cookie}})).json()).pending_baselines,[])
+ } finally {
+   await desktopFeed.return()
+   await browserFeed.return()
+   desktop.close()
+   browser.close()
+ }
 })
 
 

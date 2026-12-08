@@ -4,6 +4,7 @@ import { candidateDates, runRecurrence, recurringAction, zonedNow } from '../src
 class MemoryStore {
   entities = new Map(); commits = 0
   snapshot() { return { entities: [...this.entities.values()], cursor:0, server_time:'' } }
+  listLive(types) { return [...this.entities.values()].filter(row => types.includes(row.entity_type) && row.data !== null) }
   read(type,id) { return this.entities.get(`${type}:${id}`) }
   commit(_id,changes) { this.commits++; for(const c of changes) this.entities.set(`${c.entity_type}:${c.entity_id}`,{...c,seq:this.commits}) }
   add(type,id,data) { this.entities.set(`${type}:${id}`,{entity_type:type,entity_id:id,data,seq:0}) }
@@ -13,6 +14,20 @@ const timed = {version:1,kind:'timed',start_at:'2026-01-31T09:00:00',frequency:'
 const series = (rule=timed,extra={}) => ({id:'s',course_id:'c',name:'每周',title_template:'第 {num} 次 {date}',description:'描述',rule_json:JSON.stringify(rule),due_rule_json:JSON.stringify({version:1,kind:'after_days',days:1,time:'23:59'}),max_occurrences:3,status:'active',...extra})
 function setup(rule=timed,extra={}) { const store=new MemoryStore();store.add('recurring_series','s',series(rule,extra));return store }
 const now=new Date('2026-04-01T00:00:00Z')
+test('recurrence loads only its inputs and skips planning reads entirely without active records',()=>{
+ const store=new MemoryStore(), queries=[]
+ store.add('assignment','unrelated',{title:'Other task'})
+ const listLive=store.listLive.bind(store), read=store.read.bind(store)
+ store.snapshot=()=>{throw new Error('Recurrence must not fetch a full snapshot')}
+ store.listLive=types=>{queries.push(...types);return listLive(types)}
+ store.read=(type,id)=>{assert.notEqual(id,'unrelated');return read(type,id)}
+ runRecurrence(store,now)
+ assert.deepEqual(queries,['recurring_series'])
+ store.add('recurring_series','s',series())
+ runRecurrence(store,now)
+ assert.ok(read('assignment','assignment:recurring:s:1'))
+ assert.ok(!queries.includes('assignment'))
+})
 test('monthly clamp handles leap years and nth weekday clamps fifth to last',()=>{
  assert.deepEqual(candidateDates(series({...timed,start_at:'2024-01-31T09:00:00'}),[]).map(v=>v.at),['2024-01-31T09:00:00','2024-02-29T09:00:00','2024-03-31T09:00:00'])
  assert.equal(candidateDates(series({...timed,start_at:'2026-02-01T09:00:00',month_mode:'nth_weekday',month_week:5,month_weekday:1}),[])[0].at,'2026-02-23T09:00:00')

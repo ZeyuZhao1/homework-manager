@@ -43,11 +43,16 @@ export class SqlEntityStore implements EntityStore {
   get sql() { return this.storage.sql }
   private decode(row: Record<string, SqlStorageValue>): SyncEntity { return { entity_type: row.type as EntityType, entity_id: row.id as string, data: row.data === null ? null : JSON.parse(row.data as string), seq: row.seq as number } }
   read(type: EntityType,id: string) { const row = this.sql.exec('SELECT * FROM entities WHERE type=? AND id=?',type,id).toArray()[0]; return row ? this.decode(row) : undefined }
+  listLive(types: readonly EntityType[]): SyncEntity[] {
+    if (!types.length) return []
+    return this.sql.exec(`SELECT * FROM entities WHERE type IN (${types.map(() => '?').join(',')}) AND data IS NOT NULL ORDER BY seq`, ...types)
+      .toArray().map(row => this.decode(row))
+  }
   snapshot(): CloudSnapshot { return { cursor:this.cursor(), entities:this.sql.exec('SELECT * FROM entities ORDER BY seq').toArray().map(row=>this.decode(row)),server_time:new Date().toISOString() } }
   cursor() { return this.sql.exec('SELECT COALESCE(MAX(seq),0) AS seq FROM changes').one().seq as number }
-  syncPage(cursor: number, limit: number, acknowledged: string[]): SyncResponse {
-    const latest = this.cursor()
+  syncPage(cursor: number, limit: number, acknowledged: string[], latest = this.cursor()): SyncResponse {
     const page = emptyPage(cursor, acknowledged)
+    if (cursor === latest) return page
     const envelopeBytes = jsonBytes(page) - String(cursor).length
     const acknowledgmentBytes = jsonBytes(acknowledged) - 2
     let changeBytes = 0

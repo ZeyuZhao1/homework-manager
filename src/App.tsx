@@ -27,6 +27,8 @@ import { RestoreBackupDialog } from './RestoreBackupDialog'
 import type { RestorePreview } from './types'
 import { StartupScreen } from './StartupScreen'
 import { SyncGate } from './sync/SyncGate'
+import { webSync } from './sync/web'
+import { connectBrowserWatch, createSyncWatch } from './sync/watch'
 import { useMacosChrome } from './macosChrome'
 
 type View = 'overview' | 'course' | 'all' | 'files' | 'settings' | 'plans'
@@ -187,9 +189,10 @@ function App() {
   const refreshRevision = useRef(0)
   const acceptedRefresh = useRef(0)
 
-  const refresh = useCallback(async (checkFiles = true) => {
+  const refresh = useCallback(async (checkFiles = true, freshCloud = false) => {
     const revision = ++refreshRevision.current
-    const data = await service.snapshot(checkFiles).catch(error => { if (!hasLoaded.current) setLoadError(errorText(error)); throw error })
+    const read = freshCloud && service.isCloud ? webSync.refresh(true).then(() => webSync.snapshot()) : service.snapshot(checkFiles)
+    const data = await read.catch(error => { if (!hasLoaded.current) setLoadError(errorText(error)); throw error })
     // Cloud snapshots already follow server cursors. For local reads, only a newer
     // successful response supersedes this one; a failed refresh must not discard it.
     if (!service.isCloud && revision < acceptedRefresh.current) return
@@ -211,10 +214,47 @@ function App() {
   useEffect(() => { const reload = () => { void refresh().catch(error => setToast(errorText(error))) }; window.addEventListener('homeworkbook:sync-refreshed', reload); return () => window.removeEventListener('homeworkbook:sync-refreshed', reload) }, [refresh])
   useEffect(() => {
     if (!service.isCloud) return
-    const update = () => { if (document.visibilityState === 'visible') void refresh().catch(error => setToast(errorText(error))) }
-    const timer = window.setInterval(update, 30000)
-    window.addEventListener('focus', update)
-    return () => { window.clearInterval(timer); window.removeEventListener('focus', update) }
+    let live = false
+    let retry = false
+    let notification: number | undefined
+    let cursor: number | undefined
+    let baselineChanged = false
+    const canRefresh = () => document.visibilityState === 'visible' && navigator.onLine
+    const update = (fresh = false) => {
+      if (!canRefresh()) return
+      void refresh(true, fresh).then(() => { retry = false }).catch(error => { retry = true; setToast(errorText(error)) })
+    }
+    const poll = () => { if (!live || retry) update() }
+    const watch = createSyncWatch(connectBrowserWatch, notice => {
+      cursor = notice.cursor
+      baselineChanged ||= notice.baseline_changed === true
+      notification ??= window.setTimeout(() => {
+        notification = undefined
+        const changed = baselineChanged || cursor !== webSync.cursor
+        baselineChanged = false
+        if (changed) update(true)
+      }, 250)
+    }, connected => { live = connected })
+    const visibility = () => {
+      if (!canRefresh()) { watch.stop(); return }
+      if (webSync.supportsWatch) watch.start()
+      poll()
+    }
+    if (canRefresh() && webSync.supportsWatch) watch.start()
+    const timer = window.setInterval(poll, 60_000)
+    window.addEventListener('focus', poll)
+    window.addEventListener('online', visibility)
+    window.addEventListener('offline', visibility)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      watch.stop()
+      window.clearTimeout(notification)
+      window.clearInterval(timer)
+      window.removeEventListener('focus', poll)
+      window.removeEventListener('online', visibility)
+      window.removeEventListener('offline', visibility)
+      document.removeEventListener('visibilitychange', visibility)
+    }
   }, [refresh])
   const refreshModules = useCallback(async () => { setModuleDescriptors(await service.listModules(appModules.map(module => module.descriptor))); setModulesReady(true) }, [])
   useEffect(() => {
