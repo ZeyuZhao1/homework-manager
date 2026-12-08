@@ -1,9 +1,6 @@
-name: Validate
+name: Rebuild macOS ARM64
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,3 +9,5 @@ permissions:
 jobs:
   desktop:
     uses: ./.github/workflows/build-desktop.yml
+    with:
+      ref: 3d9869cde8068d371ec722050b8e5896944f120f
