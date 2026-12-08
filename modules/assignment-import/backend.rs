@@ -1507,6 +1507,8 @@ mod tests {
                     Err(error) => panic!("mock server did not receive request: {error}"),
                 }
             };
+            // macOS can inherit nonblocking mode from the listener.
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut reader = BufReader::new(&mut stream);
             let mut first_line = String::new();
