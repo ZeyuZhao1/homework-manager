@@ -34,6 +34,7 @@ jiff = { version = "0.2.37", features = ["tzdb-bundle-always"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6.3", features = ["windows-native"] }
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native"] }

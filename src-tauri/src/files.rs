@@ -318,21 +318,45 @@ pub async fn open_file(state: State<'_, AppState>, file_id: String, link_id: Opt
     Ok(OpenFileResult { used_module:false, location_applied:false, warning:None })
 }
 
-fn file_directory(conn: &rusqlite::Connection, file_id: &str) -> Result<PathBuf, String> {
+#[derive(Debug, PartialEq, Eq)]
+enum FileDirectoryTarget {
+    #[cfg(any(windows, target_os = "macos"))]
+    SelectFile(PathBuf),
+    OpenDirectory(PathBuf),
+}
+
+fn file_directory_target(conn: &rusqlite::Connection, file_id: &str) -> Result<FileDirectoryTarget, String> {
     let path: String = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [file_id], |r| r.get(0)).map_err(|_| "文件关联不存在".to_string())?;
     if path.starts_with("gdrive:") { return Err("Drive 引用没有本机文件夹".into()); }
-    let path = course_paths::resolve(conn, &path)?;
-    let directory = Path::new(&path).parent().filter(|path| path.is_absolute() && path.is_dir()).ok_or("所在文件夹不存在，请先重新定位文件")?;
-    Ok(directory.to_path_buf())
+    let path = PathBuf::from(course_paths::resolve(conn, &path)?);
+    let directory = path.parent()
+        .filter(|directory| directory.is_absolute() && directory.is_dir())
+        .ok_or("所在文件夹不存在，请先重新定位文件")?;
+    #[cfg(any(windows, target_os = "macos"))]
+    if path.is_file() {
+        return Ok(FileDirectoryTarget::SelectFile(path));
+    }
+    Ok(FileDirectoryTarget::OpenDirectory(directory.to_path_buf()))
 }
 
 #[tauri::command]
-pub fn open_file_directory(state: State<'_, AppState>, file_id: String) -> Result<(), String> {
-    let directory = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        file_directory(&conn, &file_id)?
-    };
-    open::that(directory).map_err(|e| format!("无法打开所在文件夹：{e}"))
+pub async fn open_file_directory(app: tauri::AppHandle, file_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = crate::initialize_app(&app)?;
+        let target = {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            file_directory_target(&conn, &file_id)?
+        };
+        match target {
+            #[cfg(any(windows, target_os = "macos"))]
+            FileDirectoryTarget::SelectFile(path) => crate::file_reveal::reveal_file(&path),
+            FileDirectoryTarget::OpenDirectory(path) => {
+                open::that(path).map_err(|e| format!("无法打开所在文件夹：{e}"))
+            }
+        }
+    })
+    .await
+    .map_err(|_| "定位附件的任务意外退出")?
 }
 
 fn assignment_course(conn: &rusqlite::Connection, assignment_id: &str) -> Result<String, String> {
@@ -622,13 +646,13 @@ mod tests {
         assert_eq!(conn.query_row("SELECT label FROM common_files",[],|r|r.get::<_,String>(0)).unwrap(),"Notes / week \\ one");
         assert_eq!(link_module_files_impl(&mut conn, ModuleFileBatchInput { module_id:"example".into(),owner_type:"record".into(),owner_id:"record1".into(),owner_label:"Record".into(),course_id:None,paths:vec!["gdrive:abcdefghij_123".into()],role:"reference".into(),note:String::new() }).unwrap(),1);
         assert!(registered_course_path(&conn,"gdrive:unregistered_123",None).is_err());
-        assert!(file_directory(&conn,&id).is_err());
+        assert!(file_directory_target(&conn, &id).is_err());
         assert!(relink_file_impl(&conn,&id,"/tmp/local-file").is_err());
         assert_eq!(conn.query_row("SELECT count(*) FROM file_history WHERE file_size IS NULL AND modified_at_ms IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),2);
     }
 
     #[test]
-    fn file_directory_uses_current_path_and_allows_missing_file() {
+    fn file_directory_selects_existing_attachment_and_allows_missing_file() {
         let dir = std::env::temp_dir().join(format!("homeworkbook-folder-test-{}", Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let source = dir.join("解答 with spaces.txt");
@@ -636,16 +660,19 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE file_assets(id TEXT PRIMARY KEY,path TEXT UNIQUE);").unwrap();
         conn.execute("INSERT INTO file_assets VALUES('f',?1)", [source.to_string_lossy().as_ref()]).unwrap();
-        assert_eq!(file_directory(&conn, "f").unwrap(), dir);
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(file_directory_target(&conn, "f").unwrap(), FileDirectoryTarget::SelectFile(source.clone()));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert_eq!(file_directory_target(&conn, "f").unwrap(), FileDirectoryTarget::OpenDirectory(dir.clone()));
         fs::remove_file(&source).unwrap();
-        assert_eq!(file_directory(&conn, "f").unwrap(), dir);
-        assert!(file_directory(&conn, "unknown").is_err());
+        assert_eq!(file_directory_target(&conn, "f").unwrap(), FileDirectoryTarget::OpenDirectory(dir.clone()));
+        assert!(file_directory_target(&conn, "unknown").is_err());
         let moved = dir.join("moved");
         fs::create_dir(&moved).unwrap();
         conn.execute("UPDATE file_assets SET path=?1 WHERE id='f'", [moved.join("renamed.txt").to_string_lossy().as_ref()]).unwrap();
-        assert_eq!(file_directory(&conn, "f").unwrap(), moved);
+        assert_eq!(file_directory_target(&conn, "f").unwrap(), FileDirectoryTarget::OpenDirectory(moved.clone()));
         fs::remove_dir(&moved).unwrap();
-        assert!(file_directory(&conn, "f").is_err());
+        assert!(file_directory_target(&conn, "f").is_err());
         fs::remove_dir(&dir).unwrap();
     }
 
@@ -740,9 +767,12 @@ mod tests {
         let event = rename_file_impl(&mut conn,&link_id,&naming("2")).unwrap();
         fs::rename(root.join("old"),root.join("new")).unwrap();
         conn.execute("UPDATE courses SET folder_path=?1 WHERE id='c'",[root.join("new").to_str().unwrap()]).unwrap();
-        assert_eq!(file_directory(&conn,&file_id).unwrap(),root.join("new/第一章"));
         undo_rename_impl(&mut conn,&event).unwrap();
         assert!(root.join("new/第一章/answer.pdf").is_file());
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(file_directory_target(&conn, &file_id).unwrap(), FileDirectoryTarget::SelectFile(root.join("new/第一章/answer.pdf")));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert_eq!(file_directory_target(&conn, &file_id).unwrap(), FileDirectoryTarget::OpenDirectory(root.join("new/第一章")));
         assert_eq!(conn.query_row("SELECT path FROM file_assets",[],|r|r.get::<_,String>(0)).unwrap(),"course://c/第一章/answer.pdf");
         assert!(registered_course_path(&conn,"../outside.pdf",Some("c")).is_err());
         fs::remove_dir_all(root).unwrap();

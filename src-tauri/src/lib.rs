@@ -2,6 +2,8 @@ mod db;
 mod assignment_workflow;
 mod deadline;
 mod drive;
+#[cfg(any(windows, target_os = "macos"))]
+mod file_reveal;
 mod files;
 mod course_paths;
 mod import_sync;
