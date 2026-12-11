@@ -215,9 +215,14 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo, onBatc
 }
 
 const phoneQuery = '(max-width: 780px), (max-width: 1024px) and (pointer: coarse)'
-const subscribePhone = (notify: () => void) => { const query = window.matchMedia(phoneQuery); query.addEventListener('change', notify); return () => query.removeEventListener('change', notify) }
+const subscribePhone = (notify: () => void) => {
+  if (service.isMacDesktop) return () => {}
+  const query = window.matchMedia(phoneQuery)
+  query.addEventListener('change', notify)
+  return () => query.removeEventListener('change', notify)
+}
 function MobileSettingsSection({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  const mobile = useSyncExternalStore(subscribePhone, () => window.matchMedia(phoneQuery).matches, () => false)
+  const mobile = useSyncExternalStore(subscribePhone, () => !service.isMacDesktop && window.matchMedia(phoneQuery).matches, () => false)
   if (!mobile) return children
   return <details className="mobile-setting-section"><summary><span>{title}<small>{description}</small></span><ChevronRight size={18} /></summary><div>{children}</div></details>
 }

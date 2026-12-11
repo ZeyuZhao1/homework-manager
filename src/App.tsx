@@ -499,8 +499,8 @@ function App() {
   const openCourse = (id: string) => navigate('course', semesterId, id)
   const chooseView = (next: View) => navigate(next)
   const showAssignments = (nextFilter: OverviewFilter) => navigate('all', semesterId, courseId, { filter: nextFilter })
-  const openOverviewAssignment = (id: string) => {
-    detailOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const openOverviewAssignment = (id: string, opener?: HTMLElement | null) => {
+    detailOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     setDetailParentId(''); setSelectedId(id); setSelectedGroupId(''); setMobileDetailOpen(true); setMoreOpen(false)
   }
   const openOverviewGroup = (id: string) => {
@@ -525,15 +525,19 @@ function App() {
       requestAnimationFrame(() => { const body = seriesScrollArea(); if (body) body.scrollTop = parentDetail.current.scrollTop; if (parentDetail.current.focus?.isConnected) parentDetail.current.focus.focus({ preventScroll: true }); else detailRef.current?.focus({ preventScroll: true }) })
     } else { setMobileDetailOpen(false); setDetailParentId('') }
   }
-  const dismissInspector = () => {
+  const clearInspector = () => {
     setSelectedId('')
     setSelectedGroupId('')
     setDetailParentId('')
     setMobileDetailOpen(false)
     const opener = detailOpener.current
     detailOpener.current = null
+    return opener
+  }
+  const dismissInspector = () => {
+    const opener = clearInspector()
     if (compactInspector) return
-    const restoreFocus = () => (opener?.isConnected ? opener : mainRef.current)?.focus({ preventScroll: true })
+    const restoreFocus = () => (opener?.isConnected && opener !== document.body ? opener : mainRef.current)?.focus({ preventScroll: true })
     if (service.isMacDesktop && narrowWorkspace) requestAnimationFrame(restoreFocus)
     else restoreFocus()
   }
@@ -612,9 +616,9 @@ function App() {
   const canAddAssignment = !archivedView && semesterCourses.length > 0 && (view !== 'course' || !!activeCourse)
   const showSearch = view === 'all' || view === 'course'
   const selectFilter = (next: Filter) => {
+    if (next === filter) return
     setFilter(next)
-    setSelectedId('')
-    setSelectedGroupId('')
+    clearInspector()
   }
   const inboxLabel = pendingImportCount ? `导入待审核 (${pendingImportCount})` : '导入待审核'
   const showInbox = syncModules.length > 0
@@ -647,8 +651,10 @@ function App() {
       const course = semesterCourses.find(item => item.id === value)
       if (course) setCourseEditor(course)
     }
-    else if (action === 'search' && showSearch && revision === searchRevision.current) setSearch(value)
-    else if (action === 'filter' && showSearch) {
+    else if ((action === 'search-start' || action === 'search') && showSearch && revision === searchRevision.current) {
+      if (service.isMacDesktop && narrowWorkspace && detailContent) clearInspector()
+      if (action === 'search') setSearch(value)
+    } else if (action === 'filter' && showSearch) {
       const next = assignmentFilters.find(option => option.id === value)
       if (next) selectFilter(next.id)
     } else if (action === 'tool' && showAddAssignment) {
@@ -663,6 +669,7 @@ function App() {
     else if (action === 'set-theme' && (value === 'system' || value === 'light' || value === 'dark')) setTheme(value)
   })
 
+  const nativeCompactDetail = nativeChrome && narrowWorkspace && !!detailContent
   const drawerAssignment = snapshot?.assignments.find(item => item.id === fileDrawer?.assignmentId)
   const drawerValid = !!drawerAssignment && courseById.has(drawerAssignment.course_id) &&
     (!fileDrawer?.editing || !!snapshot?.links.some(link => link.id === fileDrawer.editing?.id))
@@ -773,8 +780,10 @@ function App() {
               if (detailParentId) closeDetail()
               else dismissInspector()
             }}>
-            {inspectorTools}
-            {selectedGroup ? <div className="workspace-inspector-tools">
+            {inspectorTools ?? (nativeCompactDetail ? <div className="workspace-inspector-tools">
+              <button className="workspace-back glass-control glass-control-pill" onClick={dismissInspector}><ArrowLeft size={16} aria-hidden="true" />返回作业列表</button>
+            </div> : null)}
+            {selectedGroup && !nativeCompactDetail ? <div className="workspace-inspector-tools">
               <button className="icon-button tiny" type="button" aria-label="关闭详情" title="关闭详情" onClick={dismissInspector}><X size={16} aria-hidden="true" /></button>
             </div> : null}
             {detailContent}

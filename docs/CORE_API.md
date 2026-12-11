@@ -30,7 +30,7 @@ Vite 开发预览使用 LocalStorage 示例状态。生产网页版通过同源 
 
 `service.updateMacosChrome(state: MacosChromeState): Promise<boolean>` 在 macOS 桌面调用 `update_macos_chrome`，仅允许主窗口更新；非 macOS 或浏览器返回 `false`。状态使用 camelCase：`semesters`、`courses` 为 `{ id, name }` 数组，`semesterId`、`courseId`、`view`、`showPlans`、`showSearch`、`searchReset`、`showAddAssignment`、`canAddAssignment`、`theme` 和 `blocked` 描述当前界面。`assignmentFilter` 提供选中的状态及可用选项，仅在作业列表显示。`tools` 使用 `{ id, name }` 提供当前页面可用的工具菜单项。完整类型以 `src/types.ts` 为准。
 
-原生导航通过 `homeworkbook:macos-chrome-action` 自定义事件返回 `{ action, value }`；React 验证并处理视图、学期、课程、搜索、新增及主题动作。`quick-add-assignment` 表示系统菜单栏的新建作业动作。`set-theme` 接收 `system`、`light` 或 `dark`，用于应用菜单的外观选择。`filter` 和 `tool` 事件使用对应菜单项 ID，React 校验后执行筛选或打开对应入口。`searchReset` 改变时清空原生搜索；搜索事件带上同名字段，React 忽略清空前的迟到事件。输入法组合过程不提交搜索。模态对话框打开时阻断原生导航。接口只同步界面状态，不直接写入数据库或操作学习文件。
+原生导航通过 `homeworkbook:macos-chrome-action` 自定义事件返回 `{ action, value }`；React 验证并处理视图、学期、课程、搜索、新增及主题动作。`quick-add-assignment` 表示系统菜单栏的新建作业动作。`set-theme` 接收 `system`、`light` 或 `dark`，用于应用菜单的外观选择。`filter` 和 `tool` 事件使用对应菜单项 ID，React 校验后执行筛选或打开对应入口。`search-start` 发出时原生搜索框已获得焦点，窄窗口会返回作业列表以展示结果。`searchReset` 改变时清空原生搜索；搜索事件带上同名字段，React 忽略清空前的迟到事件。输入法组合过程不提交搜索。模态对话框打开时阻断原生导航。接口只同步界面状态，不直接写入数据库或操作学习文件。
 
 ### macOS 页面原生控件
 
@@ -38,7 +38,7 @@ Vite 开发预览使用 LocalStorage 示例状态。生产网页版通过同源 
 
 页面控件的 `kind: "menu"` 使用首个选项作为原生下拉菜单的固定标题，其余选项对应命令。切换作业时复用原生控件，可用 `context` 标识当前作业。原生动作回传相同的 `context`，网页忽略来自旧作业的动作。选择器可用 `opaque` 在控件本身的胶囊区域挡住滚动正文。
 
-页面按钮可用 `tint` 指定系统强调色（`accent`）或删除操作的系统红色（`destructive`），用 `symbol` 选择受支持的 SF Symbol（`plus`、`pencil`、`trash`、`chevron.right`）。这些字段只影响原生按钮的外观。macOS 26 及以上用 AppKit 玻璃着色。
+页面按钮可用 `tint` 指定系统强调色（`accent`）或删除操作的系统红色（`destructive`），用 `symbol` 选择受支持的 SF Symbol（`plus`、`pencil`、`trash`、`chevron.left`、`chevron.right`）。这些字段只影响原生按钮的外观。macOS 26 及以上用 AppKit 玻璃着色。
 
 `homeworkbook:macos-chrome-action` 的 `content` 动作携带控件实例与选项。React 校验目标当前可用后，调用已有的筛选、编辑、删除确认或附件流程。
 

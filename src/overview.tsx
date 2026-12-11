@@ -25,7 +25,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
   assignments: Assignment[]
   groups: AssignmentGroup[]
   courses: Course[]
-  onOpenAssignment: (id: string) => void
+  onOpenAssignment: (id: string, opener?: HTMLElement) => void
   onOpenGroup: (id: string) => void
   onViewAll: (filter: OverviewFilter) => void
 }) {
@@ -76,7 +76,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
           {tab !== 'items' ? <span role="status">{visible.length} 项</span> : null}
         </div>
         {visible.length ? <div className="overview-queue-list">{visible.slice(0, visibleCount).map(({ assignment, course, series, overdue }) =>
-          <button type="button" aria-current={selectedId === assignment.id || undefined} className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={() => onOpenAssignment(assignment.id)}>
+          <button type="button" aria-current={selectedId === assignment.id || undefined} className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={event => onOpenAssignment(assignment.id,event.currentTarget)}>
             <span className="overview-queue-main"><strong>{assignment.title}</strong><span className="overview-queue-meta">{course}{series ? ` · ${series}` : ''}</span></span>
             <span className="overview-queue-aside"><span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>{formatActionDeadline(assignment.due_at, now, deadlineZone(assignment))}</span><span className={`overview-queue-status is-${assignment.status}`}>{statusLabels[assignment.status]}</span>{overdue ? <span className="overview-queue-status is-overdue">已逾期</span> : null}</span>
             <ChevronRight className="overview-queue-arrow" size={18} aria-hidden="true" />
