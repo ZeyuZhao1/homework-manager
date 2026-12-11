@@ -287,8 +287,8 @@ function App() {
   const openCourse = (id: string) => { setDetailParentId(''); setMobileDetailOpen(false); setMoreOpen(false); setCourseId(id); setView('course'); setFilter('open'); clearSearch(); setSelectedId(''); setSelectedGroupId('') }
   const chooseView = (next: View) => { setDetailParentId(''); mainRef.current?.scrollTo({ top: 0, left: 0 }); setMobileDetailOpen(false); setMoreOpen(false); setView(next); setFilter('open'); clearSearch(); setSelectedId(''); setSelectedGroupId('') }
   const showAssignments = (nextFilter: OverviewFilter) => { chooseView('all'); setFilter(nextFilter); mainRef.current?.scrollTo({ top: 0 }) }
-  const openOverviewAssignment = (id: string) => {
-    detailOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const openOverviewAssignment = (id: string, opener?: HTMLElement | null) => {
+    detailOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     setDetailParentId(''); setSelectedId(id); setSelectedGroupId(''); setMobileDetailOpen(true); setMoreOpen(false)
   }
   const openOverviewGroup = (id: string) => {
@@ -313,15 +313,19 @@ function App() {
       requestAnimationFrame(() => { const body = seriesScrollArea(); if (body) body.scrollTop = parentDetail.current.scrollTop; if (parentDetail.current.focus?.isConnected) parentDetail.current.focus.focus({ preventScroll: true }); else detailRef.current?.focus({ preventScroll: true }) })
     } else { setMobileDetailOpen(false); setDetailParentId('') }
   }
-  const dismissInspector = () => {
+  const clearInspector = () => {
     setSelectedId('')
     setSelectedGroupId('')
     setDetailParentId('')
     setMobileDetailOpen(false)
     const opener = detailOpener.current
     detailOpener.current = null
+    return opener
+  }
+  const dismissInspector = () => {
+    const opener = clearInspector()
     if (compactInspector) return
-    const restoreFocus = () => (opener?.isConnected ? opener : mainRef.current)?.focus({ preventScroll: true })
+    const restoreFocus = () => (opener?.isConnected && opener !== document.body ? opener : mainRef.current)?.focus({ preventScroll: true })
     if (service.isMacDesktop && narrowWorkspace) requestAnimationFrame(restoreFocus)
     else restoreFocus()
   }
@@ -342,6 +346,7 @@ function App() {
   const detailGroup = selectedGroup || assignmentGroups.find(group => group.id === detailParentId)
   const detailExtension = enabledAppModules.find(module => module.id === detailGroup?.module_id)?.assignmentList
   const GroupDetail = detailExtension?.Detail
+  const nativeCompact = service.isMacDesktop && narrowWorkspace
   const inspectorTools = detailParentId ? <div className="workspace-inspector-tools">
     <button className="workspace-back glass-control glass-control-pill" onClick={closeDetail}><ArrowLeft size={16} aria-hidden="true" />返回周期计划</button>
   </div> : null
@@ -349,7 +354,7 @@ function App() {
   // its scroll position and original focused control without an async reload.
   const detailContent = snapshot && (detailGroup || selected) ? <>
     {detailGroup && GroupDetail ? <div className="detail-series" hidden={!!detailParentId} inert={detailParentId ? true : undefined}><GroupDetail key={detailGroup.id} group={detailGroup} snapshot={snapshot} onRefresh={refresh} onEditAssignment={setEditor} onOpenAssignment={openGroupAssignment}/></div> : null}
-    {!selectedGroup && selected ? <AssignmentDetail printModules={printModules} item={selected} onClose={!isMobile && !compactInspector ? dismissInspector : undefined} course={snapshot.courses.find(c => c.id === selected.course_id)} links={currentLinks} files={snapshot.files} fileHistory={currentFileHistory} onEdit={() => setEditor(selected)} onDelete={deleteSelected} onAddFile={role => setFileDrawer({ assignmentId: selected.id, role })} onEditLink={editing => setFileDrawer({ assignmentId: selected.id, editing })} onRename={setRenameLink} onStatus={status => setStatus(selected,status)} onRelink={relink} addon={enabledAppModules.map(module=>{const Addon=module.assignmentList?.AssignmentAddon;return Addon?<Addon key={module.id} assignment={selected} snapshot={snapshot}/>:null})}/> : null}
+    {!selectedGroup && selected ? <AssignmentDetail printModules={printModules} item={selected} onClose={!isMobile && !compactInspector ? dismissInspector : undefined} course={courseById.get(selected.course_id)} links={currentLinks} files={snapshot.files} fileHistory={currentFileHistory} onEdit={() => setEditor(selected)} onDelete={deleteSelected} onAddFile={role => setFileDrawer({ assignmentId: selected.id, role })} onEditLink={editing => setFileDrawer({ assignmentId: selected.id, editing })} onRename={setRenameLink} onStatus={status => setStatus(selected,status)} onRelink={relink} addon={enabledAppModules.map(module=>{const Addon=module.assignmentList?.AssignmentAddon;return Addon?<Addon key={module.id} assignment={selected} snapshot={snapshot}/>:null})}/> : null}
   </> : null
 
   const chooseSemester = (id: string) => {
@@ -372,9 +377,9 @@ function App() {
   const canAddAssignment = semesterCourses.length > 0 && (view !== 'course' || !!activeCourse)
   const showSearch = view === 'all' || view === 'course'
   const selectFilter = (next: Filter) => {
+    if (next === filter) return
     setFilter(next)
-    setSelectedId('')
-    setSelectedGroupId('')
+    clearInspector()
   }
   const inboxLabel = pendingImportCount ? `导入待审核 (${pendingImportCount})` : '导入待审核'
   const showInbox = syncModules.length > 0
@@ -406,8 +411,10 @@ function App() {
       const course = semesterCourses.find(item => item.id === value)
       if (course) setCourseEditor(course)
     }
-    else if (action === 'search' && showSearch && revision === searchRevision.current) setSearch(value)
-    else if (action === 'filter' && showSearch) {
+    else if ((action === 'search-start' || action === 'search') && showSearch && revision === searchRevision.current) {
+      if (nativeCompact && detailContent) clearInspector()
+      if (action === 'search') setSearch(value)
+    } else if (action === 'filter' && showSearch) {
       const next = assignmentFilters.find(option => option.id === value)
       if (next) selectFilter(next.id)
     } else if (action === 'tool' && showAddAssignment) {
@@ -424,7 +431,9 @@ function App() {
 
   const detailCovered = !!(editor || fileDrawer || renameLink || activeModuleId || importInboxOpen || courseEditor || semesterEditor)
   const webActions = nativeChrome ? enabledAppModules.filter(module => !module.actionLabel) : enabledAppModules
-  const nativeCompactDetail = nativeChrome && narrowWorkspace && !!detailContent
+  const nativeCompactDetail = nativeChrome && nativeCompact && !!detailContent
+  const workspaceTitle = view === 'course' ? activeCourse?.name || '课程' : view === 'overview' ? '待办' : view === 'plans' ? '周期计划' : '作业'
+  const backLabel = detailParentId ? '返回周期计划' : view === 'course' ? '返回课程作业' : view === 'all' ? '返回作业列表' : `返回${workspaceTitle}`
   useEffect(() => {
     if (nativeCompactDetail) inspectorRef.current?.focus({ preventScroll: true })
   }, [nativeCompactDetail])
@@ -442,8 +451,13 @@ function App() {
 
       {!snapshot.semesters.length ? <div className="settings-card"><p>先添加学期，再建立课程和作业。</p><button className="button button-primary" onClick={() => setSemesterEditor({ id: '', name: '', source_root: '' })}>添加学期</button></div> : !semesterCourses.length ? <div className="settings-card"><p>当前学期还没有课程。</p><button className="button button-primary" onClick={addCourse}>添加课程</button></div> : null}
       {(view === 'course' || view === 'overview' || view === 'all' || view === 'plans') ? <>
-        <div className="page-header">
-          <div><h1>{view === 'course' ? activeCourse?.name || '课程' : view === 'overview' ? '待办' : view === 'plans' ? '周期计划' : '作业'}</h1>{view !== 'overview' ? <p>{view === 'plans' ? `${overviewGroups.length} 个计划` : `${scoped.length} 项作业 · ${openCount} 项未提交`}</p> : null}</div>
+        {nativeCompactDetail ? <div className="compact-workspace-header" data-native-fixed>
+          <button className="button button-quiet workspace-return" type="button" data-native-control="workspace-back"
+            data-native-symbol="chevron.left" onClick={detailParentId ? closeDetail : dismissInspector}>
+            <ChevronLeft size={16} aria-hidden="true" />{backLabel}
+          </button>
+        </div> : <div className="page-header">
+          <div><h1>{workspaceTitle}</h1>{view !== 'overview' ? <p>{view === 'plans' ? `${overviewGroups.length} 个计划` : `${scoped.length} 项作业 · ${openCount} 项未提交`}</p> : null}</div>
           <div className="header-actions desktop-actions">
             {!nativeChrome && showInbox ? <button className="button button-quiet" onClick={() => setImportInboxOpen(true)}><Inbox size={17}/>{inboxLabel}</button> : null}
             {webActions.map(module => <module.Action key={module.id} onOpen={() => setActiveModuleId(module.id)} />)}
@@ -459,7 +473,7 @@ function App() {
               {service.isCloud ? <button className="button button-quiet" onClick={() => void refresh().catch(error => setToast(errorText(error)))}>刷新数据</button> : null}
             </div> : null}
           </div></div> : null}
-        </div>
+        </div>}
         <div className="task-workspace" data-has-detail={!!detailContent && !compactInspector && !isMobile || undefined} data-native-compact-detail={nativeCompactDetail || undefined}>
           <div className="task-workspace-list" inert={nativeCompactDetail || undefined}>
             {view === 'overview' ? <Overview key={semesterId} assignments={scoped} groups={overviewGroups} courses={semesterCourses} onOpenAssignment={openOverviewAssignment} onOpenGroup={openOverviewGroup} onViewAll={showAssignments} selectedId={selectedId} /> : view === 'plans' ? <>
@@ -478,9 +492,14 @@ function App() {
               {!nativeChrome ? <div className="filter-tabs" aria-label="筛选作业状态">{(isMobile ? compactAssignmentFilters : assignmentFilters).map(({ id: key, name: label }) => <button aria-pressed={filter === key} className={filter === key ? 'active' : ''} onClick={() => selectFilter(key)} key={key}>{label}</button>)}
                 {isMobile ? <label className={`mobile-filter-more${['doing', 'done', 'overdue', 'week'].includes(filter) ? ' is-filtered' : ''}`}><SlidersHorizontal size={19} />{filter === 'doing' ? <span>进行中</span> : filter === 'done' ? <span>待提交</span> : filter === 'overdue' ? <span>已逾期</span> : filter === 'week' ? <span>7 天内</span> : null}<select aria-label="筛选状态" value={filter} onChange={event => selectFilter(event.target.value as Filter)}><option value="open">未提交</option><option value="all">全部</option><option value="doing">进行中</option><option value="done">待提交</option><option value="overdue">已逾期</option><option value="week">7 天内</option><option value="submitted">已提交</option></select></label> : null}
               </div> : null}
-              <div className="workspace-results"><span role="status" aria-busy={search !== deferredSearch}>{search !== deferredSearch ? '正在筛选…' : `${assignmentFilters.find(option => option.id === filter)?.name ?? '全部'} · ${visibleAssignments.length} 项`}</span>{search || !['open', 'all'].includes(filter) ? <button onClick={clearAssignmentFilters}>清除筛选</button> : null}</div>
+              <div className="workspace-results">
+                <span role="status" aria-busy={search !== deferredSearch}>{search !== deferredSearch ? '正在筛选…' : `${assignmentFilters.find(option => option.id === filter)?.name ?? '全部'} · ${visibleAssignments.length} 项`}</span>
+                {nativeChrome && search.trim() ? <button type="button" className="search-query-chip" onClick={clearSearch} title={search} aria-label="清空搜索"><Search size={13} aria-hidden="true" /><span>{search}</span><X size={13} aria-hidden="true" /></button> : null}
+                {(search && !nativeChrome) || !['open', 'all'].includes(filter) ? <button type="button" className="reset-assignment-filters" onClick={clearAssignmentFilters}>清除筛选</button> : null}
+              </div>
               </div>
               <AssignmentTable items={visibleAssignments} courses={snapshot.courses} groupLabels={groupLabels} selectedId={isMobile && !mobileDetailOpen ? '' : selected?.id || ''} onSelect={openOverviewAssignment} filesFor={filesFor}
+                singleCourse={view === 'course'} keyboardNavigation={!isMobile}
                 emptyFiltered={!!deferredSearch || filter !== 'all' && scoped.length > 0} onResetFilters={clearAssignmentFilters} />
             </>}
           </div>
@@ -491,8 +510,8 @@ function App() {
               if (detailParentId) closeDetail()
               else dismissInspector()
             }}>
-            {inspectorTools}
-            {selectedGroup ? <div className="workspace-inspector-tools">
+            {nativeCompactDetail ? null : inspectorTools}
+            {selectedGroup && !nativeCompactDetail ? <div className="workspace-inspector-tools">
               <button className="icon-button tiny" type="button" aria-label="关闭详情" title="关闭详情" onClick={dismissInspector}><X size={16} aria-hidden="true" /></button>
             </div> : null}
             {detailContent}
@@ -500,7 +519,7 @@ function App() {
         </div>
       </> : null}
       {view === 'files' ? <FilesPage snapshot={snapshot} onRelink={relink} onOpenAssignment={id => { const assignment = snapshot.assignments.find(a => a.id === id); if (assignment) { setCourseId(assignment.course_id); setSemesterId(snapshot.courses.find(course => course.id === assignment.course_id)?.semester_id || semesterId); setDetailParentId(''); setSelectedId(id); setView('course'); setFilter('all'); clearSearch(); setSelectedGroupId(''); setMobileDetailOpen(true); setMoreOpen(false) } }} onUndo={id => { void run(() => service.undoRename(id), '文件名已撤回') }} /> : null}
-      {view === 'settings' ? <><SettingsPage snapshot={themePreview ? { ...snapshot, settings: { ...snapshot.settings, theme: themePreview } } : snapshot} onThemeChange={setTheme} onSaveSettings={payload => { void saveSettings(payload) }} onEditCourse={setCourseEditor} onAddSemester={() => setSemesterEditor({ id: '', name: '', source_root: '' })} onDeleteSemester={id => { void deleteSemester(id) }} onBackup={async () => { const path = await service.pickBackupSave(); if (path) void run(() => service.backup(path), '数据库备份已保存') }} onRestore={async () => { const path = await service.pickBackupOpen(); if (path && window.confirm('恢复备份会替换当前数据库记录。关联文件仍在原位置。确定继续吗？')) void run(() => service.restore(path), '数据库已恢复，请检查文件链接') }} /></> : null}
+      {view === 'settings' ? <><SettingsPage snapshot={themePreview ? { ...snapshot, settings: { ...snapshot.settings, theme: themePreview } } : snapshot} onThemeChange={setTheme} onSaveSettings={payload => { void saveSettings(payload) }} onEditCourse={setCourseEditor} onEditSemester={setSemesterEditor} onAddSemester={() => setSemesterEditor({ id: '', name: '', source_root: '' })} onDeleteSemester={id => { void deleteSemester(id) }} onBackup={async () => { const path = await service.pickBackupSave(); if (path) void run(() => service.backup(path), '数据库备份已保存') }} onRestore={async () => { const path = await service.pickBackupOpen(); if (path && window.confirm('恢复备份会替换当前数据库记录。关联文件仍在原位置。确定继续吗？')) void run(() => service.restore(path), '数据库已恢复，请检查文件链接') }} /></> : null}
     </main>
     {isMobile && !nativeChrome ? <nav className="mobile-bottom-nav" aria-label="主导航" inert={mobileDetailOpen || undefined}>{([{ key: 'overview', label: '待办', Icon: ClipboardList }, { key: 'all', label: '作业', Icon: FileText }, { key: 'files', label: '文件', Icon: Folder }, { key: 'settings', label: '设置', Icon: Settings2 }] as const).map(({key, label, Icon}) => <button key={key} className={view === key || key === 'all' && (view === 'course' || view === 'plans') ? 'active' : ''} aria-current={view === key || key === 'all' && (view === 'course' || view === 'plans') ? 'page' : undefined} onClick={() => chooseView(key)}><Icon size={21} strokeWidth={1.8} /><span>{label}</span></button>)}</nav> : null}
     {isMobile && mobileDetailOpen ? <section className="mobile-detail-screen" ref={detailRef} tabIndex={-1} role="dialog" inert={detailCovered || undefined} aria-modal={!detailCovered} aria-label={selectedGroup ? '周期作业详情' : '作业详情'}><div className="mobile-detail-bar"><button className="glass-control" onClick={closeDetail} aria-label={detailParentId ? '周期计划' : '返回'} title={detailParentId ? '周期计划' : '返回'}><ChevronLeft size={21} /></button><span>{selectedGroup ? '周期作业' : '作业详情'}</span></div><div className="mobile-detail-body">{detailContent || <p>这项作业已不在当前列表中。请返回查看其他作业。</p>}</div></section> : null}

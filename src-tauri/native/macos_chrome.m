@@ -102,6 +102,7 @@ static NSView *HBButtonSurface(NSButton *button) {
     if (@available(macOS 26.0, *)) {
         HBCapsuleButtonView *surface = [HBCapsuleButtonView new];
         button.bordered = NO;
+        if (![button isKindOfClass:NSPopUpButton.class]) button.contentTintColor = NSColor.labelColor;
         button.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         surface.contentView = button;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
@@ -149,7 +150,7 @@ static NSView *HBButtonSurface(NSButton *button) {
     NSMutableDictionary *detail = [@{ @"action": action, @"value": value ?: @"" } mutableCopy];
     // AppKit can publish a final search when focus leaves the field. React
     // ignores results from before its most recent clear or navigation.
-    if ([action isEqualToString:@"search"]) detail[@"searchReset"] = self.lastReset ?: @0;
+    if ([action isEqualToString:@"search"] || [action isEqualToString:@"search-start"]) detail[@"searchReset"] = self.lastReset ?: @0;
     NSData *data = [NSJSONSerialization dataWithJSONObject:detail options:NSJSONWritingFragmentsAllowed error:nil];
     if (!data) return;
     NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -400,6 +401,7 @@ static NSView *HBButtonSurface(NSButton *button) {
     [self showMainWindow:item];
     if (self.showSearch) {
         [self.searchItem beginSearchInteraction];
+        [self send:@"search-start" value:@""];
     } else {
         self.pendingSearchFocus = YES;
         [self send:@"view" value:@"all"];
@@ -584,6 +586,9 @@ static NSView *HBButtonSurface(NSButton *button) {
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
     if (notification.object == self.searchItem.searchField) [self sendSearch:self.searchItem.searchField];
+}
+- (void)controlTextDidBeginEditing:(NSNotification *)notification {
+    if (self.showSearch && notification.object == self.searchItem.searchField) [self send:@"search-start" value:@""];
 }
 - (NSMenu *)menuWithChoices:(NSArray<NSDictionary *> *)choices action:(SEL)action selected:(NSString *)selected {
     NSMenu *menu = [NSMenu new];

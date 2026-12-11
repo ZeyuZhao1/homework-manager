@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { ChevronRight, ChevronDown, ChevronUp, Cloud, ExternalLink, FileText, Folder, FolderOpen, History, Link2, Monitor, Pencil, Plus, Puzzle, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react'
 import { service } from './service'
 import { roleLabels } from './types'
-import type { Course, FileAsset, ModuleDescriptor, Settings, Snapshot } from './types'
+import type { Course, FileAsset, ModuleDescriptor, Semester, Settings, Snapshot } from './types'
 import { CalendarSettingsCard } from './extensions/calendar/CalendarSettingsCard'
 import { appModules } from './moduleRegistry'
 import { PrintSettingsDialog } from './printing'
@@ -156,15 +156,20 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo }: { sn
 }
 
 const phoneQuery = '(max-width: 780px), (max-width: 1024px) and (pointer: coarse)'
-const subscribePhone = (notify: () => void) => { const query = window.matchMedia(phoneQuery); query.addEventListener('change', notify); return () => query.removeEventListener('change', notify) }
+const subscribePhone = (notify: () => void) => {
+  if (service.isMacDesktop) return () => {}
+  const query = window.matchMedia(phoneQuery)
+  query.addEventListener('change', notify)
+  return () => query.removeEventListener('change', notify)
+}
 function MobileSettingsSection({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  const mobile = useSyncExternalStore(subscribePhone, () => window.matchMedia(phoneQuery).matches, () => false)
+  const mobile = useSyncExternalStore(subscribePhone, () => !service.isMacDesktop && window.matchMedia(phoneQuery).matches, () => false)
   if (!mobile) return children
   return <details className="mobile-setting-section"><summary><span>{title}<small>{description}</small></span><ChevronRight size={18} /></summary><div>{children}</div></details>
 }
 
-export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCourse, onAddSemester, onDeleteSemester, onBackup, onRestore }: { snapshot: Snapshot; onSaveSettings: (value: Settings) => void; onThemeChange: (theme: Settings['theme']) => void; onEditCourse: (course: Course) => void; onAddSemester: () => void; onDeleteSemester: (semesterId: string) => void; onBackup: () => void; onRestore: () => void }) {
-  const [settings, setSettings] = useState(snapshot.settings)
+export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCourse, onEditSemester, onAddSemester, onDeleteSemester, onBackup, onRestore }: { snapshot: Snapshot; onSaveSettings: (value: Settings) => void; onThemeChange: (theme: Settings['theme']) => void; onEditCourse: (course: Course) => void; onEditSemester: (semester: Semester) => void; onAddSemester: () => void; onDeleteSemester: (semesterId: string) => void; onBackup: () => void; onRestore: () => void }) {
+  const [namingTemplate, setNamingTemplate] = useState(snapshot.settings.naming_template)
   const [modules, setModules] = useState<ModuleDescriptor[]>([])
   const [modulePath, setModulePath] = useState('')
   const [moduleBusy, setModuleBusy] = useState('')
@@ -172,9 +177,8 @@ export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCo
   const [connection, setConnection] = useState('sync')
   const settingsScroll = useRef<HTMLDivElement>(null)
   const [category, setCategory] = useState<'learning' | 'appearance' | 'connections' | 'extensions'>('learning')
-  useEffect(() => setSettings(current => ({ ...current, naming_template: snapshot.settings.naming_template })), [snapshot.settings.naming_template])
+  useEffect(() => setNamingTemplate(snapshot.settings.naming_template), [snapshot.settings.naming_template])
   useEffect(() => { void service.modulesDirectory().then(setModulePath).catch(() => {}); void service.listModules(appModules.map(module => module.descriptor)).then(setModules).catch(() => {}) }, [])
-  const update = (patch: Partial<Settings>) => setSettings(current => ({ ...current, ...patch }))
   const setEnabled = async (moduleId: string, enabled: boolean) => {
     setModuleBusy(moduleId)
     try {
@@ -204,13 +208,58 @@ export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCo
     <div className="workspace-settings">
       <nav className="settings-category-nav" aria-label="设置分类">{categories.map(item => <button key={item.id} type="button" className={category === item.id ? 'active' : ''} aria-current={category === item.id ? 'page' : undefined} onClick={() => { setCategory(item.id); settingsScroll.current?.scrollTo({ top: 0 }) }}><item.icon size={17} aria-hidden="true" /><span><strong>{item.title}</strong><small>{item.description}</small></span></button>)}</nav>
       <div className="settings-category-content" data-native-overlap data-connections={category === 'connections' || undefined}>
-        {category === 'connections' ? <div className="connection-switcher" role="group" aria-label="连接与数据分类" data-native-fixed>
-          {connections.map(item => <button key={item.id} type="button" aria-pressed={connection === item.id} data-native-control={`settings-${item.id}`}
-            data-native-tint={connection === item.id ? 'accent' : undefined} onClick={() => chooseConnection(item.id)}>{item.label}</button>)}
+        {category === 'connections' ? <div className="connection-switcher" role="group" aria-label="连接与数据分类"
+          data-native-fixed data-native-control="settings-connections">
+          {connections.map(item => <button key={item.id} type="button" aria-pressed={connection === item.id}
+            onClick={() => chooseConnection(item.id)}>{item.label}</button>)}
         </div> : null}
         <div className="settings-scroll" ref={settingsScroll} data-native-scroll-under>
-        <div className="settings-column" hidden={category !== 'learning'}><section className="settings-card"><div className="settings-card-title"><div><h2>学期与课程目录</h2><p>文件仍在原位置；目录用于按课程浏览和搜索。</p></div><button className="button button-quiet" onClick={onAddSemester}><Plus size={16} />添加学期</button></div>{snapshot.semesters.map(semester => <div className="semester-settings" key={semester.id}><div className="semester-settings-heading"><div><strong>{semester.name}</strong><small>{semester.source_root || '未关联学期根目录'}</small></div><button className="button button-quiet mobile-add-course" onClick={() => onEditCourse({ id: '', semester_id: semester.id, name: '', code: '', folder_path: '' })}><Plus size={15} />课程</button><button className="icon-button danger-hover" onClick={() => onDeleteSemester(semester.id)} disabled={snapshot.semesters.length <= 1} title={snapshot.semesters.length <= 1 ? '至少保留一个学期' : `删除 ${semester.name}`}><Trash2 size={16} /></button></div>{snapshot.courses.filter(c => c.semester_id === semester.id).map(course => <button key={course.id} className="course-settings-row" aria-label={`编辑课程：${course.name}`} onClick={() => onEditCourse(course)}><Folder size={17} aria-hidden="true" /><span>{course.name}<small title={course.folder_path || undefined}>{course.folder_path || '未关联文件夹'}</small></span><Pencil size={15} aria-hidden="true" /></button>)}</div>)}</section></div>
-        <div className="settings-column" hidden={category !== 'appearance'}><section className="settings-card"><div className="settings-card-title"><div><h2>外观</h2><p>选择应用的显示主题，修改后立即生效。</p></div></div><div className="form-grid"><label className="form-field">界面主题<select value={snapshot.settings.theme} onChange={e => onThemeChange(e.target.value as Settings['theme'])}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>{service.isDesktop ? <label className="form-field span-2">命名模板<input value={settings.naming_template} onChange={e => update({ naming_template:e.target.value })} /></label> : null}</div>{service.isDesktop ? <p className="helper-text">可用字段：{'{course_code}'}、{'{material}'}、{'{scope}'}（s 节或 ch 章）；兼容 {'{sections}'}；也兼容 {'{semester}'}、{'{course}'}、{'{assignment}'}、{'{role}'}、{'{version}'}。原文件扩展名会保留。</p> : null}{service.isDesktop ? <button className="button button-primary" onClick={() => onSaveSettings({ ...settings, theme: snapshot.settings.theme })}>保存命名模板</button> : null}</section></div>
+        <div className="settings-column" hidden={category !== 'learning'}>
+          <section className="settings-card">
+            <div className="settings-card-title">
+              <div><h2>学期与课程</h2></div>
+              <button type="button" className="button button-quiet" onClick={onAddSemester}><Plus size={16} aria-hidden="true" />添加学期</button>
+            </div>
+            {snapshot.semesters.map(semester => {
+              const courses = snapshot.courses.filter(course => course.semester_id === semester.id)
+              return <section className="semester-settings" key={semester.id} aria-label={semester.name}>
+                <div className="semester-settings-heading">
+                  <div><strong>{semester.name}</strong><small title={semester.source_root || undefined}>{semester.source_root || `${courses.length} 门课程`}</small></div>
+                  <div className="semester-settings-actions">
+                    <button className="button button-quiet mobile-add-course" type="button" aria-label={`向 ${semester.name} 添加课程`}
+                      onClick={() => onEditCourse({ id: '', semester_id: semester.id, name: '', code: '', folder_path: '' })}><Plus size={15} aria-hidden="true" />课程</button>
+                    <button className="icon-button" type="button" onClick={() => onEditSemester(semester)}
+                      aria-label={`编辑学期：${semester.name}`} title="编辑学期"><Pencil size={16} aria-hidden="true" /></button>
+                    <button className="icon-button danger-hover" type="button" onClick={() => onDeleteSemester(semester.id)} disabled={snapshot.semesters.length <= 1}
+                      aria-label={`删除学期：${semester.name}`} title={snapshot.semesters.length <= 1 ? '至少保留一个学期' : '删除学期'}><Trash2 size={16} aria-hidden="true" /></button>
+                  </div>
+                </div>
+                {courses.map(course => <button key={course.id} type="button" className="course-settings-row" aria-label={`编辑课程：${course.name}`} onClick={() => onEditCourse(course)}>
+                  <Folder size={17} aria-hidden="true" /><span>{course.name}<small title={course.folder_path || undefined}>{course.folder_path || '未关联文件夹'}</small></span><Pencil size={15} aria-hidden="true" />
+                </button>)}
+              </section>
+            })}
+          </section>
+        </div>
+        <div className="settings-column" hidden={category !== 'appearance'}>
+          <section className="settings-card">
+            <div className="settings-card-title"><div><h2>界面主题</h2><p>更改后立即生效。</p></div></div>
+            <select className="settings-theme-select" value={snapshot.settings.theme} aria-label="界面主题"
+              onChange={event => onThemeChange(event.target.value as Settings['theme'])}>
+              <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+            </select>
+          </section>
+          {service.isDesktop ? <section className="settings-card">
+            <div className="settings-card-title"><div><h2>文件命名</h2><p>用于统一命名。保留原文件扩展名。</p></div></div>
+            <label className="form-field">命名模板<input value={namingTemplate} onChange={event => setNamingTemplate(event.target.value)} /></label>
+            <details className="naming-template-help">
+              <summary>查看可用字段</summary>
+              <p className="helper-text">可用字段：{'{course_code}'}、{'{material}'}、{'{scope}'}（s 节或 ch 章）。兼容 {'{sections}'}、{'{semester}'}、{'{course}'}、{'{assignment}'}、{'{role}'}、{'{version}'}。</p>
+            </details>
+            <button className="button button-primary" type="button" disabled={namingTemplate === snapshot.settings.naming_template}
+              onClick={() => onSaveSettings({ ...snapshot.settings, naming_template: namingTemplate })}>保存命名模板</button>
+          </section> : null}
+        </div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'sync'}><SyncSettings /></div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'drive'}><DriveSettings /></div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'backup'}>

@@ -18,7 +18,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
   assignments: Assignment[]
   groups: AssignmentGroup[]
   courses: Course[]
-  onOpenAssignment: (id: string) => void
+  onOpenAssignment: (id: string, opener?: HTMLElement) => void
   onOpenGroup: (id: string) => void
   onViewAll: (filter: OverviewFilter) => void
 }) {
@@ -65,7 +65,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
       {calendarEnabled && layout === 'calendar' ? <CalendarBoundary onFallback={() => chooseLayout('list')}><Suspense fallback={<p className="overview-queue-empty" role="status">正在打开日历…</p>}><CalendarView filterKey={tab} items={visible} now={now} onOpenAssignment={onOpenAssignment} /></Suspense></CalendarBoundary> : <section className="overview-queue" aria-labelledby="overview-queue-title">
         <h2 id="overview-queue-title">按截止时间</h2>
         {visible.length ? <div className="overview-queue-list">{visible.slice(0, visibleCount).map(({ assignment, course, series, overdue }) =>
-          <button type="button" className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={() => onOpenAssignment(assignment.id)}>
+          <button type="button" className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={event => onOpenAssignment(assignment.id, event.currentTarget)}>
             <span className="overview-queue-main"><strong>{assignment.title}</strong><span className="overview-queue-meta">{course}{series ? ` · ${series}` : ''}</span></span>
             <span className="overview-queue-aside"><span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>{formatActionDeadline(assignment.due_at, now)}</span><span className={`overview-queue-status ${overdue ? 'is-overdue' : `is-${assignment.status}`}`}>{overdue ? '已逾期' : statusLabels[assignment.status]}</span></span>
             <ChevronRight className="overview-queue-arrow" size={18} aria-hidden="true" />

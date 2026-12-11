@@ -32,7 +32,7 @@ export function SemesterEditor({ initial, onClose, onSave }: { initial: Semester
   const [item,setItem] = useState(initial)
   const { busy, error, run, close } = useEditorRequest(onClose)
   const pick = () => run('pick', async () => { const path = await service.pickDirectory(); if (path) setItem(current => ({ ...current, source_root:path })) })
-  return <Modal title="添加学期" onClose={close} closeDisabled={!!busy} footer={<><button className="button button-quiet" disabled={!!busy} onClick={close}>取消</button><button className="button button-primary" disabled={!item.name.trim() || !!busy} onClick={() => void run('save', () => onSave(item))}>{busy === 'save' ? '保存中…' : '保存学期'}</button></>}>
+  return <Modal title={item.id ? '编辑学期' : '添加学期'} onClose={close} closeDisabled={!!busy} footer={<><button className="button button-quiet" disabled={!!busy} onClick={close}>取消</button><button className="button button-primary" disabled={!item.name.trim() || !!busy} onClick={() => void run('save', () => onSave(item))}>{busy === 'save' ? '保存中…' : '保存学期'}</button></>}>
     <fieldset className="dialog-fields" disabled={!!busy}><label className="form-field">学期名称<input value={item.name} onChange={e => setItem({ ...item,name:e.target.value })} placeholder="例如 2027 春季" /></label>{!service.isCloud ? <label className="form-field">资料根目录 <small>可留空</small><div className="input-with-button"><input value={item.source_root} onChange={e => setItem({ ...item,source_root:e.target.value })} /><button className="button button-quiet" onClick={() => void pick()}>{busy === 'pick' ? '选择中…' : '选择'}</button></div></label> : null}</fieldset>
     {error ? <InlineError>{error}</InlineError> : null}
   </Modal>

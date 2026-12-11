@@ -51,7 +51,26 @@
 /* Keep long course and history text inside their cards without covering actions. */
 .workspace-settings .semester-settings-heading>div{flex:1;min-width:0}
 .workspace-settings .semester-settings-heading strong,.workspace-settings .course-settings-row span{overflow-wrap:anywhere}
-.workspace-settings .semester-settings-heading>.button,.workspace-settings .semester-settings-heading>.icon-button{flex:none}
+.workspace-settings .semester-settings-heading > .semester-settings-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+}
+.semester-settings-actions .icon-button { width: 32px; height: 32px; }
+.settings-theme-select {
+  width: min(100%, 240px);
+  min-height: 36px;
+  padding-inline: 10px 28px;
+  border: 1px solid var(--field-border);
+  border-radius: 8px;
+  background-color: var(--field-bg);
+  color: var(--text);
+  font: inherit;
+}
+.naming-template-help { margin: 10px 0 16px; color: var(--muted); font-size: 13px; }
+.naming-template-help summary { cursor: pointer; width: fit-content; }
+.naming-template-help p { margin: 8px 0 0; }
 .file-history-event>div{min-width:0}
 .file-history-heading{flex-wrap:wrap}
 .file-history-event p,.file-history-event .muted{overflow-wrap:anywhere}

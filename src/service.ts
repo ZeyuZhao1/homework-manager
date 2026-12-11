@@ -52,7 +52,7 @@ export type MacosContentControl = {
   context?: string
   opaque?: boolean
   tint?: 'accent' | 'destructive'
-  symbol?: 'plus' | 'pencil' | 'trash' | 'chevron.right'
+  symbol?: 'plus' | 'pencil' | 'trash' | 'chevron.left' | 'chevron.right'
 }
 
 const localService = {
