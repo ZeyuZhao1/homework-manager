@@ -9,6 +9,9 @@ on:
       release_tag:
         type: string
         default: ''
+      macos_only:
+        type: boolean
+        default: false
     outputs:
       commit:
         description: Exact source commit used by every platform
@@ -21,7 +24,7 @@ jobs:
   resolve:
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.macos.outputs.matrix }}
+      matrix: ${{ steps.platforms.outputs.matrix }}
       commit: ${{ steps.targets.outputs.commit }}
     steps:
       - uses: actions/checkout@v5
@@ -35,11 +38,15 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: node scripts/desktop-targets.mjs --github-output
-      - id: macos
+      - id: platforms
         env:
           DESKTOP_MATRIX: ${{ steps.targets.outputs.matrix }}
+          MACOS_ONLY: ${{ inputs.macos_only }}
         run: |
-          matrix="$(jq -ce '{include: [.include[] | select(.id == "macos-arm64")]} | select(.include | length == 1)' <<< "$DESKTOP_MATRIX")"
+          matrix="$DESKTOP_MATRIX"
+          if [[ "$MACOS_ONLY" == 'true' ]]; then
+            matrix="$(jq -ce '{include: [.include[] | select(.id == "macos-arm64")]} | select(.include | length == 1)' <<< "$DESKTOP_MATRIX")"
+          fi
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
   build:

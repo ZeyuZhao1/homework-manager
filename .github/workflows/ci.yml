@@ -1,7 +1,19 @@
-name: Rebuild macOS ARM64
+name: Validate
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Source branch, tag or commit
+        required: false
+        type: string
+      macos_only:
+        description: Build only macOS ARM64
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -10,4 +22,5 @@ jobs:
   desktop:
     uses: ./.github/workflows/build-desktop.yml
     with:
-      ref: 3d9869cde8068d371ec722050b8e5896944f120f
+      ref: ${{ inputs.ref || '' }}
+      macos_only: ${{ inputs.macos_only == true }}
