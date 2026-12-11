@@ -21,7 +21,7 @@ jobs:
   resolve:
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.targets.outputs.matrix }}
+      matrix: ${{ steps.macos.outputs.matrix }}
       commit: ${{ steps.targets.outputs.commit }}
     steps:
       - uses: actions/checkout@v5
@@ -35,6 +35,12 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: node scripts/desktop-targets.mjs --github-output
+      - id: macos
+        env:
+          DESKTOP_MATRIX: ${{ steps.targets.outputs.matrix }}
+        run: |
+          matrix="$(jq -ce '{include: [.include[] | select(.id == "macos-arm64")]} | select(.include | length == 1)' <<< "$DESKTOP_MATRIX")"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
   build:
     needs: resolve
