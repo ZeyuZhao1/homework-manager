@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { service } from '../../../src/service'
 import { webSync } from '../../../src/sync/web'
 import type { AiAnalyzeRequest } from '../../../src/sync/protocol'
+import { isProviderKind } from '../providers'
 import { loadPreviewConfig, previewKey, safePreviewConfig } from './previewConfig'
 import type { AiDraft, AiResult, ModuleConfig, ProviderInput } from './types'
 
@@ -39,7 +40,7 @@ export const assignmentImportService = {
     const metadata = { name: name.trim(), kind, base_url: base_url.trim().replace(/\/+$/, ''), model: model.trim() }
     const url = new URL(metadata.base_url)
     if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) throw new Error('服务地址必须使用 HTTPS，且不能包含凭据、查询参数或片段')
-    if (!metadata.name || !metadata.model || !['bailian', 'deepseek', 'gemini', 'custom'].includes(kind)) throw new Error('请完整填写服务商信息')
+    if (!metadata.name || !metadata.model || !isProviderKind(kind)) throw new Error('请完整填写服务商信息')
     if (kind === 'gemini' && !/^[A-Za-z0-9_.-]+$/.test(metadata.model)) throw new Error('Gemini 模型名称无效')
     if (webSync.isCloud) {
       await webSync.mutate([webSync.patch('provider', id, metadata)])

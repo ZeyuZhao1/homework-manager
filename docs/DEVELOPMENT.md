@@ -191,7 +191,7 @@ PowerShell 模块使用 `runtime: "powershell"` 和 `entrypoint` 清单字段，
 - AI 输出解析、课程匹配和无效 DDL；
 - 提示词迁移与占位符；
 - 各服务商文件能力；
-- Gemini 请求结构；
+- 兼容 Chat Completions、Gemini GenerateContent 和 Claude Messages 的请求结构；
 - 模拟 HTTP 响应和超时。
 
 运行单个测试：

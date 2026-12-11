@@ -338,7 +338,7 @@ interface RenamePreview {
 interface Provider {
   id: string
   name: string
-  kind: 'bailian' | 'deepseek' | 'gemini' | 'custom'
+  kind: 'bailian' | 'deepseek' | 'gemini' | 'openrouter' | 'openai' | 'anthropic' | 'siliconflow' | 'custom'
   base_url: string
   model: string
   has_key: boolean

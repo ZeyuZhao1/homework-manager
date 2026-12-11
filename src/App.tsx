@@ -1,3 +1,4 @@
+import { selectedCourseId } from './courseSelection'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowLeft, BookOpen, CalendarDays, ChevronDown, ChevronLeft, FileText, Folder, Inbox, ClipboardList, Repeat2, Moon, Plus, Search, Settings2, SlidersHorizontal, Sun, X } from 'lucide-react'
 import { service } from './service'
@@ -83,7 +84,8 @@ function App() {
   const themeRevision = useRef(0)
   const [view, setView] = useState<View>('overview')
   const [semesterId, setSemesterId] = useState('')
-  const [courseId, setCourseId] = useState('')
+  const [requestedCourseId, setCourseId] = useState('')
+  const courseId = selectedCourseId(snapshot?.courses || [], semesterId, requestedCourseId)
   const [selectedId, setSelectedId] = useState('')
   const [selectedGroupId, setSelectedGroupId] = useState('')
   const [assignmentGroups, setAssignmentGroups] = useState<AssignmentGroup[]>([])

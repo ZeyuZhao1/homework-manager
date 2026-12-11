@@ -58,7 +58,7 @@ Payloads mirror database rows except where explicitly narrowed. Each entity has 
 - module_file_link: current fields excluding local paths.
 - setting: `{value}`, ID restricted to shared user-facing settings.
 - module_state: `{enabled}`, built-in modules only; external installation state stays local.
-- provider: `name,kind,base_url,model`, never api_key/has_key. ai_setting: `{value}` for provider selection.
+- provider: `name,kind,base_url,model`, never api_key/has_key. `kind` includes OpenRouter, OpenAI, Anthropic Claude and SiliconFlow through the shared [provider presets](../modules/assignment-import/provider-presets.json). ai_setting: `{value}` for provider selection.
 - recurring_series: database row fields including `rule_json,due_rule_json,status`, optional explicit `timezone`.
 - recurring_occurrence: `series_id,sequence_no,scheduled_at,due_at,state,assignment_id,overridden`.
 - calendar: `semester_id,week1_start_date`, entity ID is semester ID.

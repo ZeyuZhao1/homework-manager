@@ -181,15 +181,13 @@ pub fn get_config(state: State<'_, AppState>) -> Result<ModuleConfig, String> {
 
 #[tauri::command]
 pub fn save_provider(state: State<'_, AppState>, mut payload: ProviderInput) -> Result<String, String> {
-    if !["bailian","deepseek","gemini","custom"].contains(&payload.kind.as_str()) { return Err("无效的服务商类型".into()); }
     if payload.name.trim().is_empty() || payload.model.trim().is_empty() { return Err("请填写服务商名称和模型".into()); }
-    let url = reqwest::Url::parse(payload.base_url.trim()).map_err(|_| "服务地址无效")?;
-    if url.scheme() != "https" && !(url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))) { return Err("服务地址必须使用 HTTPS".into()); }
+    let base_url = validate_provider(&payload.kind, &payload.base_url, payload.model.trim())?;
     payload.id = id_or_new(&payload.id);
     if !payload.api_key.trim().is_empty() { key_entry(&payload.id)?.set_password(payload.api_key.trim()).map_err(credential_error)?; }
     else if provider_key(&payload.id).is_err() { return Err("请填写 API Key".into()); }
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    conn.execute("INSERT INTO assignment_import_providers(id,name,kind,base_url,model) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,base_url=excluded.base_url,model=excluded.model", params![payload.id,payload.name.trim(),payload.kind,url.as_str().trim_end_matches('/'),payload.model.trim()]).map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO assignment_import_providers(id,name,kind,base_url,model) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,base_url=excluded.base_url,model=excluded.model", params![payload.id,payload.name.trim(),payload.kind,base_url,payload.model.trim()]).map_err(|e| e.to_string())?;
     Ok(payload.id)
 }
 
@@ -238,8 +236,24 @@ pub struct AiResult {
     pub assignments: Vec<AiDraft>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ProviderConfig { id:String, kind:String, base_url:String, model:String }
+
+fn validate_provider(kind: &str, base_url: &str, model: &str) -> Result<String, String> {
+    if !matches!(kind, "bailian" | "deepseek" | "gemini" | "openrouter" | "openai" | "anthropic" | "siliconflow" | "custom") {
+        return Err("无效的服务商类型".into());
+    }
+    if model.trim().is_empty() { return Err("请填写模型名称".into()); }
+    if kind == "gemini" && !model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+        return Err("Gemini 模型名称只能包含字母、数字、连字符、下划线和点".into());
+    }
+    let url = reqwest::Url::parse(base_url.trim()).map_err(|_| "服务地址无效")?;
+    let local_http = url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1"));
+    if (!local_http && url.scheme() != "https") || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return Err("服务地址必须使用 HTTPS，且不能包含凭据、查询参数或片段".into());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
 
 fn classify(path: &str) -> Result<&'static str, String> {
     if path.starts_with("gdrive:") { return Err("Drive 关联仅保存链接，暂不支持 AI 读取".into()); }
@@ -257,26 +271,27 @@ fn image_mime(path: &str) -> &'static str {
     }
 }
 
-fn check_capability(provider: &ProviderConfig, paths: &[String]) -> Result<(), String> {
-    let model = provider.model.to_lowercase();
-    let file_model = provider.kind == "bailian" && (model.starts_with("qwen-long") || model == "qwen-doc-turbo");
-    if model == "qwen-doc-turbo" && paths.len() > 1 { return Err("qwen-doc-turbo 一次只支持一个文件，请分批导入或切换 qwen-long".into()); }
+fn check_capability(provider: &ProviderConfig, paths: &[String]) -> Result<bool, String> {
+    let kind = provider.kind.as_str();
+    let model = provider.model.to_ascii_lowercase();
+    let file_model = kind == "bailian" && (model.starts_with("qwen-long") || model == "qwen-doc-turbo");
+    let bailian_multimodal = kind == "bailian" && model.starts_with("qwen3.8-");
+    let inline_pdf = bailian_multimodal || matches!(kind, "gemini" | "openrouter" | "openai" | "anthropic");
+    let inline_image = inline_pdf || kind == "siliconflow" || (kind == "bailian" && model.contains("vl"))
+        || (kind == "deepseek" && matches!(model.as_str(), "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp"));
+    if file_model && model == "qwen-doc-turbo" && paths.len() > 1 {
+        return Err("qwen-doc-turbo 一次只支持一个文件，请分批导入或切换 qwen-long".into());
+    }
     for path in paths {
-        let kind = classify(path)?;
-        if kind == "pdf" {
-            if provider.kind != "bailian" && provider.kind != "gemini" { return Err("所选服务商不支持直接传入 PDF。请切换到支持 PDF 文件输入的百炼或 Gemini 模型。".into()); }
-            if provider.kind == "bailian" && !model.starts_with("qwen3.8-") && !file_model {
-                return Err("此百炼模型未标记为支持 PDF。请选择 qwen3.8 系列、qwen-long 或 qwen-doc-turbo。".into());
-            }
-        }
-        if kind == "docx" && !file_model {
-            return Err("所选模型不支持直接传入 DOCX。请选择百炼 qwen-long 或 qwen-doc-turbo。".into());
-        }
-        if kind == "image" && !file_model && !(provider.kind == "gemini" || (provider.kind == "deepseek" && model == "deepseek-flash") || (provider.kind == "bailian" && (model.starts_with("qwen3.8-") || model.contains("vl")))) {
-            return Err("所选模型未标记为支持图片。请使用百炼视觉模型、qwen-long、qwen-doc-turbo 或 deepseek-flash。".into());
+        match classify(path)? {
+            "pdf" if !file_model && !inline_pdf => return Err("所选模型不支持直接传入 PDF，请切换到支持 PDF 的服务商和模型".into()),
+            "docx" if !file_model => return Err("DOCX 需要百炼 qwen-long 或 qwen-doc-turbo".into()),
+            "image" if !file_model && !inline_image => return Err("所选模型不支持图片，请切换到支持图像输入的模型".into()),
+            "image" if kind == "siliconflow" && image_mime(path) == "image/gif" => return Err("硅基流动图片导入支持 PNG、JPEG 和 WebP，请转换 GIF 后重试".into()),
+            _ => {}
         }
     }
-    Ok(())
+    Ok(file_model)
 }
 
 fn extract_json(content: &str) -> Result<AiResult, String> {
@@ -339,9 +354,13 @@ fn extract_json(content: &str) -> Result<AiResult, String> {
 }
 
 fn response_content(value: &Value) -> Result<String, String> {
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return Err("服务商未完成本次识别，请检查模型和配额".into());
+    }
     match value.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
         Some("length") => return Err("模型输出达到长度上限，作业数据可能不完整，请减少本次内容或分批识别".into()),
         Some("content_filter") => return Err("服务商拦截了本次识别内容，请检查输入或切换模型".into()),
+        Some("error") => return Err("服务商未完成本次识别，请检查模型和配额".into()),
         _ => {}
     }
     if value.pointer("/choices/0/message/refusal").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
@@ -388,7 +407,31 @@ pub fn open_prompt_directory(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 fn http_error(error: reqwest::Error) -> String {
-    if error.is_timeout() { "服务商请求超时，请稍后重试".into() } else { error.to_string() }
+    let message = if error.is_timeout() {
+        "服务商请求超时，请稍后重试"
+    } else if error.is_decode() {
+        "服务商响应 JSON 无效，请检查 API Base URL"
+    } else {
+        "无法完成服务商请求，请检查网络和 API Base URL"
+    };
+    message.into()
+}
+
+async fn provider_json(response: reqwest::Response) -> Result<Value, String> {
+    let status = response.status();
+    if !status.is_success() {
+        let hint = match status.as_u16() {
+            300..=399 => "请填写服务商的最终 API Base URL",
+            401 | 403 => "请检查 API Key、服务地址和模型权限",
+            402 | 429 => "请检查账户余额、配额或请求频率",
+            404 => "请检查 API Base URL 和模型 ID",
+            413 => "请减少本次内容或分批识别",
+            500..=599 => "请稍后重试",
+            _ => "请检查模型和输入格式",
+        };
+        return Err(format!("服务商请求失败（HTTP {}），{hint}", status.as_u16()));
+    }
+    response.json().await.map_err(http_error)
 }
 
 fn gemini_request(system: &str, prompt: &str, files: &[(String, String)]) -> Value {
@@ -399,7 +442,7 @@ fn gemini_request(system: &str, prompt: &str, files: &[(String, String)]) -> Val
     json!({
         "systemInstruction":{"parts":[{"text":system}]},
         "contents":[{"role":"user","parts":parts}],
-        "generationConfig":{"responseMimeType":"application/json","temperature":0.1}
+        "generationConfig":{"responseMimeType":"application/json"}
     })
 }
 
@@ -409,10 +452,8 @@ fn gemini_response(value: &Value) -> Result<String, String> {
         Some(reason) if reason != "STOP" => return Err("Gemini 未完成本次识别，请检查输入或切换模型".into()),
         _ => {}
     }
-    let parts = value.pointer("/candidates/0/content/parts").and_then(Value::as_array).ok_or_else(|| {
-        let reason = value.pointer("/promptFeedback/blockReason").and_then(Value::as_str).unwrap_or("没有返回候选结果");
-        format!("Gemini 未返回识别结果：{reason}")
-    })?;
+    let parts = value.pointer("/candidates/0/content/parts").and_then(Value::as_array)
+        .ok_or("Gemini 未返回识别结果，内容可能被拦截")?;
     let text = parts.iter().filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
         .filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<String>();
     if text.trim().is_empty() { return Err("Gemini 没有返回文字内容".into()); }
@@ -420,9 +461,6 @@ fn gemini_response(value: &Value) -> Result<String, String> {
 }
 
 async fn do_gemini_import(client: &Client, provider: &ProviderConfig, key: &str, system: &str, prompt: &str, paths: &[String]) -> Result<AiResult, String> {
-    if !provider.model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) || provider.model.is_empty() {
-        return Err("Gemini 模型名称只能包含字母、数字、连字符、下划线和点".into());
-    }
     let mut files = Vec::new();
     for path in paths {
         if !Path::new(path).is_file() { return Err(format!("导入文件不存在：{path}")); }
@@ -433,12 +471,23 @@ async fn do_gemini_import(client: &Client, provider: &ProviderConfig, key: &str,
         files.push((mime.to_owned(), STANDARD.encode(fs::read(path).map_err(|e| e.to_string())?)));
     }
     let request = gemini_request(system, prompt, &files);
-    let url = format!("{}/models/{}:generateContent", provider.base_url.trim_end_matches('/'), provider.model);
+    let url = format!("{}/models/{}:generateContent", provider.base_url, provider.model);
     let response = client.post(url).header("x-goog-api-key", key).json(&request).send().await.map_err(http_error)?;
-    let status = response.status();
-    let value: Value = response.json().await.map_err(http_error)?;
-    if !status.is_success() { return Err(format!("Gemini 请求失败（{}）：{}", status, value.get("error").unwrap_or(&value))); }
+    let value = provider_json(response).await?;
     extract_json(&gemini_response(&value)?)
+}
+
+fn anthropic_response(value: &Value) -> Result<String, String> {
+    match value.get("stop_reason").and_then(Value::as_str) {
+        Some("max_tokens" | "model_context_window_exceeded") => return Err("Claude 输出达到长度上限，请分批识别".into()),
+        Some("refusal") => return Err("模型拒绝了本次识别，请检查输入或切换模型".into()),
+        Some("end_turn") => {}
+        _ => return Err("Claude 未完成本次识别，请检查输入或切换模型".into()),
+    }
+    let text: String = value.get("content").and_then(Value::as_array).into_iter().flatten()
+        .filter(|part| part["type"] == "text").filter_map(|part| part["text"].as_str()).collect();
+    if text.trim().is_empty() { return Err("服务商没有返回文字内容，请重试或切换模型".into()); }
+    Ok(text)
 }
 
 async fn upload_file(client: &Client, provider: &ProviderConfig, key: &str, path: &str) -> Result<String, String> {
@@ -449,10 +498,9 @@ async fn upload_file(client: &Client, provider: &ProviderConfig, key: &str, path
     let part = multipart::Part::bytes(bytes).file_name(name).mime_str(mime).map_err(|e| e.to_string())?;
     let form = multipart::Form::new().text("purpose", "file-extract").part("file", part);
     let response = client.post(format!("{}/files",provider.base_url)).bearer_auth(key).multipart(form).send().await.map_err(http_error)?;
-    let status = response.status();
-    let value: Value = response.json().await.map_err(http_error)?;
-    if !status.is_success() { return Err(format!("文件上传失败：{}", value)); }
-    value.get("id").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "文件上传未返回 ID".into())
+    let value = provider_json(response).await?;
+    value.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 512)
+        .map(str::to_owned).ok_or_else(|| "文件上传未返回有效 ID".into())
 }
 
 async fn do_import(provider: &ProviderConfig, key: &str, system: &str, prompt: &str, paths: &[String]) -> Result<AiResult, String> {
@@ -461,10 +509,15 @@ async fn do_import(provider: &ProviderConfig, key: &str, system: &str, prompt: &
 }
 
 async fn do_import_with_timeout(provider: &ProviderConfig, key: &str, system: &str, prompt: &str, paths: &[String], timeout: std::time::Duration) -> Result<AiResult, String> {
+    let provider = &ProviderConfig {
+        base_url: validate_provider(&provider.kind, &provider.base_url, &provider.model)?,
+        ..provider.clone()
+    };
+    let file_model = check_capability(provider, paths)?;
     let system = format!("{system}\n\n{OUTPUT_CONTRACT}");
-    let client = Client::builder().timeout(timeout).build().map_err(|e| e.to_string())?;
+    let client = Client::builder().timeout(timeout).redirect(reqwest::redirect::Policy::none()).build().map_err(http_error)?;
     if provider.kind == "gemini" { return do_gemini_import(&client, provider, key, &system, prompt, paths).await; }
-    let file_model = provider.kind == "bailian" && (provider.model.to_lowercase().starts_with("qwen-long") || provider.model.eq_ignore_ascii_case("qwen-doc-turbo"));
+    let anthropic = provider.kind == "anthropic";
     let mut content = vec![json!({"type":"text","text":prompt})];
     let mut uploaded = Vec::new();
     let outcome = async {
@@ -477,33 +530,62 @@ async fn do_import_with_timeout(provider: &ProviderConfig, key: &str, system: &s
                 let file_id = upload_file(&client,provider,key,path).await?;
                 uploaded.push(file_id);
             } else {
-                let encoded = STANDARD.encode(fs::read(path).map_err(|e| e.to_string())?);
-                if kind == "pdf" {
+                let bytes = fs::read(path).map_err(|e| e.to_string())?;
+                if anthropic && kind == "image" && bytes.len() > 7_500_000 {
+                    return Err("Claude 单张图片不能超过 7.5 MB，请缩小图片后重试".into());
+                }
+                let encoded = STANDARD.encode(bytes);
+                let mime = if kind == "pdf" { "application/pdf" } else { image_mime(path) };
+                if anthropic {
+                    let block = if kind == "pdf" { "document" } else { "image" };
+                    content.push(json!({"type":block,"source":{"type":"base64","media_type":mime,"data":encoded}}));
+                } else if kind == "pdf" {
                     let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
-                    content.push(json!({"type":"file","file":{"file_data":format!("data:application/pdf;base64,{encoded}"),"filename":name}}));
+                    content.push(json!({"type":"file","file":{"file_data":format!("data:{mime};base64,{encoded}"),"filename":name}}));
                 } else {
-                    content.push(json!({"type":"image_url","image_url":{"url":format!("data:{};base64,{encoded}", image_mime(path))}}));
+                    content.push(json!({"type":"image_url","image_url":{"url":format!("data:{mime};base64,{encoded}")}}));
                 }
             }
         }
-        let mut messages = vec![json!({"role":"system","content":system})];
+        if anthropic {
+            let request = json!({"model":provider.model,"max_tokens":8192,"system":system,"messages":[{"role":"user","content":content}]});
+            let response = client.post(format!("{}/messages", provider.base_url))
+                .header("x-api-key", key).header("anthropic-version", "2023-06-01")
+                .json(&request).send().await.map_err(http_error)?;
+            return extract_json(&anthropic_response(&provider_json(response).await?)?);
+        }
+        let minimal_chat = matches!(provider.kind.as_str(), "openrouter" | "openai" | "siliconflow");
+        let user_content = if file_model || (minimal_chat && paths.is_empty()) {
+            Value::String(prompt.to_owned())
+        } else {
+            Value::Array(content)
+        };
+        let model = provider.model.to_ascii_lowercase();
+        let developer_role = provider.kind == "openai" && (
+            model.starts_with("gpt-5") || model.starts_with("gpt-6")
+                || matches!(model.as_bytes(), [b'o', b'1'..=b'9', ..])
+        );
+        let instruction_role = if developer_role { "developer" } else { "system" };
+        let mut messages = vec![json!({"role":instruction_role,"content":system})];
         for file_id in &uploaded { messages.push(json!({"role":"system","content":format!("fileid://{file_id}")})); }
-        messages.push(json!({"role":"user","content":if file_model { Value::String(prompt.to_owned()) } else { Value::Array(content) }}));
-        let mut request = json!({"model":provider.model,"messages":messages,"temperature":0.1});
+        messages.push(json!({"role":"user","content":user_content}));
+        let mut request = json!({"model":provider.model,"messages":messages});
+        if !minimal_chat { request["temperature"] = json!(0.1); }
+        if provider.kind == "openai" { request["store"] = json!(false); }
         // Only opt in for documented models; custom/file-only endpoints may reject it.
-        let model = provider.model.to_lowercase();
         if provider.kind == "deepseek" || (provider.kind == "bailian" &&
             ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus", "qwen3.7-flash", "qwen-long"].iter().any(|prefix| model.starts_with(prefix))) {
             request["response_format"] = json!({"type":"json_object"});
         }
         let response = client.post(format!("{}/chat/completions",provider.base_url)).bearer_auth(key).json(&request).send().await.map_err(http_error)?;
-        let status = response.status();
-        let value: Value = response.json().await.map_err(http_error)?;
-        if !status.is_success() { return Err(format!("模型请求失败（{}）：{}",status,value.get("error").unwrap_or(&value))); }
+        let value = provider_json(response).await?;
         extract_json(&response_content(&value)?)
     }.await;
     for file_id in uploaded {
-        let _ = client.delete(format!("{}/files/{}",provider.base_url,file_id)).bearer_auth(key).send().await;
+        if let Ok(mut url) = reqwest::Url::parse(&format!("{}/files/", provider.base_url)) {
+            if let Ok(mut segments) = url.path_segments_mut() { segments.pop_if_empty().push(&file_id); }
+            let _ = client.delete(url).bearer_auth(key).send().await;
+        }
     }
     outcome
 }
@@ -520,8 +602,6 @@ pub async fn analyze_assignment(state: State<'_, AppState>, payload: AiRequest) 
         let courses = crate::db::course_identifiers(&conn)?;
         (provider,courses)
     };
-    check_capability(&provider,&payload.paths)?;
-    if !provider.base_url.starts_with("https://") && !provider.base_url.starts_with("http://127.0.0.1") && !provider.base_url.starts_with("http://localhost") { return Err("服务地址必须使用 HTTPS".into()); }
     let key = provider_key(&provider.id)?;
     let course_names = serde_json::to_string(&courses.iter().map(|(_,name,code)| json!({"name":name,"code":code})).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
     let (system,prompt) = import_prompts(&state_prompt_dir(&state)?,&course_names,&payload.text)?;
@@ -658,46 +738,130 @@ mod tests {
             assert!(gemini_response(&blocked).unwrap_err().contains(expected));
         }
     }
+
+    fn mock_provider(response: Value, inspect: impl FnOnce(&str, &Value) + Send + 'static) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0u8; 4096];
+            let (headers, body_start, body_len) = loop {
+                let size = stream.read(&mut buffer).unwrap();
+                assert!(size > 0);
+                bytes.extend_from_slice(&buffer[..size]);
+                if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+                    let length = headers.lines().find_map(|line| line.strip_prefix("content-length:")).unwrap().trim().parse::<usize>().unwrap();
+                    break (headers, end + 4, length);
+                }
+            };
+            while bytes.len() < body_start + body_len {
+                let size = stream.read(&mut buffer).unwrap();
+                assert!(size > 0);
+                bytes.extend_from_slice(&buffer[..size]);
+            }
+            inspect(&headers, &serde_json::from_slice(&bytes[body_start..body_start + body_len]).unwrap());
+            let body = response.to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        (base_url, handle)
+    }
+
     #[test]
     fn http_requests_preserve_custom_prompts_and_use_supported_json_modes() {
         for (kind, model, json_mode) in [("deepseek","deepseek-flash",true), ("bailian","qwen3.8-max",true), ("bailian","qwen-long",true), ("bailian","qwen-doc-turbo",false), ("bailian","unlisted-model",false), ("custom","qwen3.8-max",false)] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let base_url = format!("http://{}",listener.local_addr().unwrap());
-            let handle = std::thread::spawn(move || {
-                let (mut stream,_) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let mut bytes = Vec::new();
-                let mut buffer = [0u8;4096];
-                let (header_end, body_len) = loop {
-                    let size = stream.read(&mut buffer).unwrap();
-                    assert!(size > 0);
-                    bytes.extend_from_slice(&buffer[..size]);
-                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
-                        let length = headers.lines().find_map(|line| line.strip_prefix("content-length:")).unwrap().trim().parse::<usize>().unwrap();
-                        break (end + 4, length);
-                    }
-                };
-                while bytes.len() < header_end + body_len {
-                    let size = stream.read(&mut buffer).unwrap();
-                    assert!(size > 0);
-                    bytes.extend_from_slice(&buffer[..size]);
-                }
-                let request: Value = serde_json::from_slice(&bytes[header_end..header_end + body_len]).unwrap();
+            let response = json!({"choices":[{"finish_reason":"stop","message":{"content":"```json\n{\"assignments\":[{\"title\":\"A\",\"description\":null}]}\n```"}}]});
+            let (base_url, handle) = mock_provider(response, move |_, request| {
                 let expected_format = if json_mode { Some(json!({"type":"json_object"})) } else { None };
                 assert_eq!(request.get("response_format"), expected_format.as_ref());
                 let system = request["messages"][0]["content"].as_str().unwrap();
                 assert!(system.starts_with("my custom rules\n\n"));
                 assert!(system.contains(OUTPUT_CONTRACT));
-                let body = json!({"choices":[{"finish_reason":"stop","message":{"content":"```json\n{\"assignments\":[{\"title\":\"A\",\"description\":null}]}\n```"}}]}).to_string();
-                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
-                stream.write_all(response.as_bytes()).unwrap();
             });
             let provider = ProviderConfig{id:"mock".into(),kind:kind.into(),base_url,model:model.into()};
             let result = tauri::async_runtime::block_on(do_import_with_timeout(&provider,"test","my custom rules","sample",&[],Duration::from_secs(5))).unwrap();
             handle.join().unwrap();
             assert_eq!(result.assignments[0].title,"A");
             assert!(result.assignments[0].description.is_empty());
+        }
+    }
+
+    #[test]
+    fn new_provider_presets_and_multimodal_http_requests() {
+        let presets: Value = serde_json::from_str(include_str!("provider-presets.json")).unwrap();
+        for (kind, preset) in presets.as_object().unwrap() {
+            let url = preset["base_url"].as_str().unwrap();
+            let model = preset["model"].as_str().unwrap();
+            let url = if url.is_empty() { "https://example.invalid/v1" } else { url };
+            assert!(validate_provider(kind, url, if model.is_empty() { "model" } else { model }).is_ok(), "{kind}");
+        }
+
+        let dir = std::env::temp_dir().join(format!("homeworkbook-provider-test-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notice.pdf"), [1, 2, 3]).unwrap();
+        fs::write(dir.join("notice.png"), [1, 2, 3]).unwrap();
+        let paths = ["notice.png", "notice.pdf"].map(|name| dir.join(name).to_string_lossy().into_owned());
+        for kind in ["openrouter", "openai", "siliconflow", "anthropic"] {
+            let draft = r#"{"assignments":[{"title":"Homework"}]}"#;
+            let response = if kind == "anthropic" {
+                json!({"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"ignored"},{"type":"text","text":draft}]})
+            } else {
+                json!({"choices":[{"finish_reason":"stop","message":{"content":draft}}]})
+            };
+            let attachment_count = if kind == "siliconflow" { 1 } else { 2 };
+            let model = presets[kind]["model"].as_str().unwrap().to_owned();
+            let expected_model = model.clone();
+            let (base_url, handle) = mock_provider(response, move |headers, request| {
+                assert_eq!(request["model"], expected_model);
+                assert!(request.get("temperature").is_none() && request.get("response_format").is_none());
+                if kind == "anthropic" {
+                    assert!(headers.starts_with("post /v1/messages "));
+                    assert!(headers.contains("x-api-key: synthetic-test") && headers.contains("anthropic-version: 2023-06-01"));
+                    assert!(!headers.contains("authorization:"));
+                    assert_eq!(request["max_tokens"], 8192);
+                    assert!(request["system"].as_str().unwrap().contains(OUTPUT_CONTRACT));
+                    assert_eq!(request["messages"][0]["content"][1], json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}));
+                    assert_eq!(request["messages"][0]["content"][2], json!({"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AQID"}}));
+                } else {
+                    assert!(headers.starts_with("post /v1/chat/completions "));
+                    assert!(headers.contains("authorization: bearer synthetic-test"));
+                    assert_eq!(request.get("store"), if kind == "openai" { Some(&Value::Bool(false)) } else { None });
+                    assert_eq!(request["messages"][0]["role"], if kind == "openai" { "developer" } else { "system" });
+                    let content = request["messages"][1]["content"].as_array().unwrap();
+                    assert_eq!(content.len(), 1 + attachment_count);
+                    assert_eq!(content[1], json!({"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}));
+                    if attachment_count == 2 {
+                        assert_eq!(content[2], json!({"type":"file","file":{"filename":"notice.pdf","file_data":"data:application/pdf;base64,AQID"}}));
+                    }
+                }
+            });
+            let provider = ProviderConfig { id: "mock".into(), kind: kind.into(), base_url, model };
+            let result = tauri::async_runtime::block_on(do_import_with_timeout(&provider, "synthetic-test", "system", "sample", &paths[..attachment_count], Duration::from_secs(5))).unwrap();
+            handle.join().unwrap();
+            assert_eq!(result.assignments[0].title, "Homework");
+            assert!(check_capability(&provider, &["notice.docx".into()]).is_err());
+            if kind == "siliconflow" {
+                assert!(check_capability(&provider, &["notice.pdf".into()]).is_err());
+                assert!(check_capability(&provider, &["notice.gif".into()]).is_err());
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn provider_failures_discard_partial_text_and_details() {
+        for (reason, expected) in [("max_tokens", "长度上限"), ("model_context_window_exceeded", "长度上限"), ("refusal", "拒绝"), ("pause_turn", "未完成")] {
+            let response = json!({"stop_reason":reason,"content":[{"type":"text","text":"private"}]});
+            let error = anthropic_response(&response).unwrap_err();
+            assert!(error.contains(expected) && !error.contains("private"));
+        }
+        let response = json!({"choices":[{"finish_reason":"error","message":{"content":"private"}}]});
+        assert!(response_content(&response).unwrap_err().contains("未完成"));
+        for url in ["http://localhost.example.invalid/v1", "https://user:secret@example.invalid/v1", "https://example.invalid/v1?key=secret", "https://example.invalid/v1#secret"] {
+            let error = validate_provider("openrouter", url, "a/b").unwrap_err();
+            assert!(!error.contains("secret"));
         }
     }
     #[test]
@@ -742,6 +906,7 @@ mod tests {
         assert_eq!(request["systemInstruction"]["parts"][0]["text"],"rules");
         assert_eq!(request["contents"][0]["parts"][1]["inline_data"]["mime_type"],"application/pdf");
         assert_eq!(request["generationConfig"]["responseMimeType"],"application/json");
+        assert!(request["generationConfig"].get("temperature").is_none());
         let response = json!({"candidates":[{"content":{"parts":[{"text":"{\"assignments\":[{\"title\":\"A\"}]}"}]}}]});
         assert_eq!(extract_json(&gemini_response(&response).unwrap()).unwrap().assignments[0].title,"A");
     }

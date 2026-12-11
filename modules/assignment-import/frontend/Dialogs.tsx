@@ -8,7 +8,7 @@ import type { AiDraft, ProviderInput } from './types'
 import { errorText, fileName, InlineError, Modal } from '../../../src/ui'
 import { assignmentImportService } from './service'
 import manifest from '../module.json'
-import providerPresets from '../provider-presets.json'
+import { isProviderKind, providerPresets } from '../providers'
 import './importFlow.css'
 
 export function AiDrawer({ courses, onClose, onSettings, onSaved }: { courses: Course[]; onClose: () => void; onSettings: () => void; onSaved: () => Promise<void> }) {
@@ -125,10 +125,42 @@ export function AiDrawer({ courses, onClose, onSettings, onSaved }: { courses: C
 }
 
 export function ProviderEditor({ initial, error, onClose, onSave }: { initial: ProviderInput; error: string; onClose: () => void; onSave: (value: ProviderInput) => Promise<void> }) {
-  const [item,setItem] = useState(initial)
+  const [item, setItem] = useState(initial)
   const cloudId = useRef(initial.id || crypto.randomUUID())
-  const [saving,setSaving] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [docsError, setDocsError] = useState('')
+  const preset = isProviderKind(item.kind) ? providerPresets[item.kind] : providerPresets.custom
   const save = async () => { if(saving)return;setSaving(true);try { await onSave({ ...item, id: assignmentImportService.isCloud ? cloudId.current : item.id }) } finally { setSaving(false) } }
-  const chooseKind = (kind: ProviderInput['kind']) => setItem(current => ({ ...current, kind, base_url: kind === 'custom' ? current.base_url : providerPresets[kind].base_url, model: kind === 'custom' ? current.model : providerPresets[kind].model }))
-  return <Modal title={item.id ? '编辑 AI 服务商' : '添加 AI 服务商'} onClose={onClose} closeDisabled={saving} wide footer={<>{error ? <div className="provider-save-error" role="alert">{error}</div> : null}<button className="button button-quiet" disabled={saving} onClick={onClose}>取消</button><button className="button button-primary" disabled={saving || !item.name.trim() || !item.model.trim() || !item.base_url.trim()} onClick={() => void save()}>{saving ? '保存中…' : '保存服务商'}</button></>}><div className="form-grid"><label className="form-field">名称<input value={item.name} onChange={e => setItem({ ...item,name:e.target.value })} placeholder="例如 百炼-作业识别" /></label><label className="form-field">类型<select value={item.kind} onChange={e => chooseKind(e.target.value as ProviderInput['kind'])}><option value="bailian">阿里云百炼</option><option value="deepseek">DeepSeek</option><option value="gemini">Google Gemini</option><option value="custom">自定义兼容接口</option></select></label><label className="form-field span-2">API Base URL<input value={item.base_url} onChange={e => setItem({ ...item,base_url:e.target.value })} placeholder="https://…/v1" /></label><label className="form-field">模型名称<input value={item.model} onChange={e => setItem({ ...item,model:e.target.value })} placeholder="例如 qwen3.8-max" /></label>{assignmentImportService.isDesktop || assignmentImportService.isCloud ? <label className="form-field">API Key <small>{item.has_key ? '已配置，留空保留原密钥' : '可在这里填写'}</small><input type="password" value={item.api_key} onChange={e => setItem({ ...item,api_key:e.target.value })} autoComplete="new-password" spellCheck={false} maxLength={4096} placeholder={assignmentImportService.isDesktop ? '仅保存到系统安全凭据存储' : '加密保存到个人云端，不会回显'} /></label> : <p className="helper-text">浏览器演示只保存服务商资料，不接收 API Key。</p>}</div><div className="provider-info"><ShieldCheck size={18} /><span>百炼 PDF 需要支持 PDF 理解的模型；DOCX 需要 qwen-long 或 qwen-doc-turbo。DeepSeek 支持文字和视觉模型的图片输入，不支持原始 PDF 或 DOCX。Gemini 使用原生 API，支持文字、图片和 PDF；当前模块不传入 DOCX。自定义接口仅支持文字输入。</span></div></Modal>
+  const chooseKind = (kind: string) => {
+    if (!isProviderKind(kind)) return
+    setDocsError('')
+    setItem(current => ({
+      ...current, kind,
+      base_url: kind === 'custom' ? current.base_url : providerPresets[kind].base_url,
+      model: kind === 'custom' ? current.model : providerPresets[kind].model,
+    }))
+  }
+  return <Modal title={item.id ? '编辑 AI 服务商' : '添加 AI 服务商'} onClose={onClose} closeDisabled={saving} wide footer={<>
+    {error ? <div className="provider-save-error" role="alert">{error}</div> : null}
+    <button className="button button-quiet" disabled={saving} onClick={onClose}>取消</button>
+    <button className="button button-primary" disabled={saving || !item.name.trim() || !item.model.trim() || !item.base_url.trim()} onClick={() => void save()}>{saving ? '保存中…' : '保存服务商'}</button>
+  </>}>
+    <div className="form-grid">
+      <label className="form-field">名称<input value={item.name} onChange={e => setItem({ ...item, name: e.target.value })} placeholder={preset.label} /></label>
+      <label className="form-field">类型<select value={item.kind} onChange={e => chooseKind(e.target.value)}>
+        {Object.entries(providerPresets).map(([kind, { label }]) => <option key={kind} value={kind}>{label}</option>)}
+      </select></label>
+      <label className="form-field span-2">API Base URL<input value={item.base_url} onChange={e => setItem({ ...item, base_url: e.target.value })} placeholder="https://…/v1" /></label>
+      <label className="form-field">模型名称<input value={item.model} onChange={e => setItem({ ...item, model: e.target.value })} placeholder={preset.model || '填写模型 ID'} /></label>
+      {assignmentImportService.isDesktop || assignmentImportService.isCloud
+        ? <label className="form-field">API Key <small>{item.has_key ? '已配置，留空保留原密钥' : '可在这里填写'}</small>
+          <input type="password" value={item.api_key} onChange={e => setItem({ ...item, api_key: e.target.value })} autoComplete="new-password" spellCheck={false} maxLength={4096} placeholder={assignmentImportService.isDesktop ? '仅保存到系统安全凭据存储' : '加密保存到个人云端，不会回显'} />
+        </label>
+        : <p className="helper-text">浏览器演示只保存服务商资料，不接收 API Key。</p>}
+    </div>
+    <div className="provider-info"><ShieldCheck size={18} /><span>{preset.hint} {preset.docs
+      ? <button className="text-link" onClick={() => { setDocsError(''); void service.openUrl(preset.docs).catch(e => setDocsError(errorText(e))) }}>官方文档</button>
+      : null}</span></div>
+    {docsError ? <InlineError>{docsError}</InlineError> : null}
+  </Modal>
 }

@@ -4,6 +4,7 @@ import './App.css'
 import App from './App.tsx'
 import { TitleBar } from './TitleBar'
 import { SyncRuntime } from './sync/SyncRuntime'
+import { isTauri } from '@tauri-apps/api/core'
 import { installMobileViewport } from './mobileViewport'
 import './mobileCanvas.css'
 import './iosPolish.css'
@@ -15,7 +16,9 @@ import './floatingGlass.css'
 const disposeViewport = installMobileViewport()
 if (import.meta.hot) import.meta.hot.dispose(disposeViewport)
 
-createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')!
+root.classList.toggle('desktop-root', isTauri())
+createRoot(root).render(
   <StrictMode>
     <TitleBar />
     <SyncRuntime />

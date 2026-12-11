@@ -4,7 +4,7 @@ import { errorText } from '../../../src/ui'
 import { ProviderEditor } from './Dialogs'
 import { assignmentImportService } from './service'
 import type { ModuleConfig, ProviderInput } from './types'
-import providerPresets from '../provider-presets.json'
+import { providerPresets } from '../providers'
 import manifest from '../module.json'
 
 const blankProvider: ProviderInput = {

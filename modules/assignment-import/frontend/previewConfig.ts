@@ -1,3 +1,4 @@
+import { isProviderKind } from '../providers'
 import type { ModuleConfig, Provider } from './types'
 
 export const previewKey = 'homeworkbook-assignment-import-preview'
@@ -10,7 +11,7 @@ export function safePreviewConfig(value: unknown): ModuleConfig {
   if (Array.isArray(raw.providers)) for (const item of raw.providers) {
     if (!item || typeof item !== 'object') continue
     const { id, name, kind, base_url, model } = item
-    if (!['bailian', 'deepseek', 'gemini', 'custom'].includes(kind)) continue
+    if (!isProviderKind(kind)) continue
     providers.push({ id: string(id), name: string(name), kind, base_url: string(base_url), model: string(model), has_key: false })
   }
   return { ...emptyConfig, providers, assignment_provider_id: string(raw.assignment_provider_id), material_provider_id: string(raw.material_provider_id) }

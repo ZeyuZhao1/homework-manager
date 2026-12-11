@@ -258,6 +258,8 @@ sequenceDiagram
 
 识别和保存是两个独立阶段。模型返回成功不意味着数据已经写入，用户关闭审核浮层不会创建作业。
 
+桌面模块和个人云 Worker 使用相同的服务商预设。请求按服务商选择兼容 Chat Completions、Gemini GenerateContent 或 Claude Messages，再将响应转换为同一个草稿结构。接口与附件格式见 [AI 作业导入模块](../modules/assignment-import/README.md#7-服务商请求差异)。
+
 ### 6.3 文件改名
 
 ```mermaid

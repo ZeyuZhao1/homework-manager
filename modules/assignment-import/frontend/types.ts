@@ -1,7 +1,9 @@
+import type { ProviderKind } from '../providers'
+
 export interface Provider {
   id: string
   name: string
-  kind: 'bailian' | 'deepseek' | 'gemini' | 'custom'
+  kind: ProviderKind
   base_url: string
   model: string
   has_key: boolean

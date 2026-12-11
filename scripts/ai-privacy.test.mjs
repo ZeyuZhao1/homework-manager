@@ -8,10 +8,12 @@ import ts from 'typescript'
 const temp = await mkdtemp(join(tmpdir(), 'homework-ai-privacy-'))
 const source = name => readFile(new URL(`../modules/assignment-import/frontend/${name}.ts`, import.meta.url), 'utf8')
 const compile = text => ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-await writeFile(join(temp, 'preview.mjs'), compile(await source('previewConfig')))
+const providersUrl = new URL('../modules/assignment-import/providers.ts', import.meta.url).href
+await writeFile(join(temp, 'preview.mjs'), compile(await source('previewConfig')).replace("'../providers'", JSON.stringify(providersUrl)))
 const { safePreviewConfig, loadPreviewConfig, previewKey } = await import(pathToFileURL(join(temp, 'preview.mjs')))
 let serviceSource = compile(await source('service')).replace(/^import .*$/gm, '')
 serviceSource = `import {loadPreviewConfig,previewKey,safePreviewConfig} from './preview.mjs';
+import {isProviderKind} from ${JSON.stringify(providersUrl)};
 const isTauri=()=>false;const service={};const webSync={isCloud:false};const invoke=()=>{throw Error('desktop only')};\n` + serviceSource
 await writeFile(join(temp, 'service.mjs'), serviceSource)
 const { assignmentImportService } = await import(pathToFileURL(join(temp, 'service.mjs')))
@@ -39,4 +41,10 @@ test('preview saveProvider uses metadata only and never reads or persists an ent
 })
 test('malformed historical preview state is replaced with safe defaults', () => {
   const local = storage('{broken'); assert.deepEqual(loadPreviewConfig(local).providers, []); assert.doesNotThrow(() => JSON.parse(local.value))
+})
+test('provider presets survive preview reload as metadata only', async () => {
+  const { providerPresets } = await import(providersUrl)
+  const providers = Object.entries(providerPresets).map(([kind, preset]) => ({ ...metadata, id: kind, kind, model: preset.model, base_url: preset.base_url }))
+  const local = storage(JSON.stringify({ providers: [...providers, { ...metadata, kind: '__proto__' }] }))
+  assert.deepEqual(loadPreviewConfig(local).providers, providers.map(provider => ({ ...provider, has_key: false })))
 })

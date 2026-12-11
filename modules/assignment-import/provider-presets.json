@@ -1,6 +1,58 @@
 {
-  "bailian": { "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "" },
-  "deepseek": { "base_url": "https://api.deepseek.com", "model": "deepseek-flash" },
-  "gemini": { "base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "gemini-2.5-flash" },
-  "custom": { "base_url": "", "model": "" }
+  "bailian": {
+    "label": "阿里云百炼",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "model": "",
+    "hint": "请使用与 API Key 所属地域一致的地址。PDF 需要支持 PDF 的模型，DOCX 需要 qwen-long 或 qwen-doc-turbo。",
+    "docs": "https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope"
+  },
+  "deepseek": {
+    "label": "DeepSeek",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "hint": "deepseek-flash 支持文字和图片。",
+    "docs": "https://api-docs.deepseek.com/guides/vision/"
+  },
+  "gemini": {
+    "label": "Google Gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta",
+    "model": "gemini-3.5-flash-lite",
+    "hint": "使用 Gemini 原生 API。请选择支持图片和 PDF 的模型进行附件识别。",
+    "docs": "https://ai.google.dev/gemini-api/docs/document-processing"
+  },
+  "openrouter": {
+    "label": "OpenRouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "model": "google/gemini-3.5-flash",
+    "hint": "填写完整模型 ID（例如 google/gemini-3.5-flash）。图片需要支持图像输入的模型。PDF 由 OpenRouter 处理，可能产生解析费用。",
+    "docs": "https://openrouter.ai/models"
+  },
+  "openai": {
+    "label": "OpenAI",
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-6.1-terra",
+    "hint": "请选择支持 Chat Completions 的模型。图片和 PDF 需要支持图像输入的模型。",
+    "docs": "https://developers.openai.com/api/docs/models"
+  },
+  "anthropic": {
+    "label": "Anthropic Claude",
+    "base_url": "https://api.anthropic.com/v1",
+    "model": "claude-sonnet-5-5",
+    "hint": "使用 Claude 原生 Messages API，支持文字、图片和 PDF。",
+    "docs": "https://platform.claude.com/docs/en/models/overview"
+  },
+  "siliconflow": {
+    "label": "硅基流动",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "model": "Pro/moonshotai/Kimi-K2.6",
+    "hint": "填写控制台列出的完整模型 ID（含前缀）。图片需要支持图像输入的模型，支持 PNG、JPEG 和 WebP。",
+    "docs": "https://docs.siliconflow.cn/docs/userguide/capabilities/vision"
+  },
+  "custom": {
+    "label": "自定义兼容接口",
+    "base_url": "",
+    "model": "",
+    "hint": "使用 OpenAI 兼容的 Chat Completions API 识别文字。",
+    "docs": ""
+  }
 }

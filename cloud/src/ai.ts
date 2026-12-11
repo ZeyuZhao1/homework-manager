@@ -1,10 +1,11 @@
 import type { EntityStore } from './store'
+import { isProviderKind, type ProviderKind } from '../../modules/assignment-import/providers'
 import { CredentialError, readAiCredential } from './ai-credentials'
 import { systemPrompt, userPrompt } from './ai-prompts'
 
 class AiError extends Error { constructor(message: string, readonly status = 400) { super(message) } }
 type Row = Record<string, unknown>
-type Provider = { kind: string; base_url: string; model: string }
+type Provider = { kind: ProviderKind; base_url: string; model: string }
 const MAX_BODY = 2 * 1024 * 1024
 const MAX_FILE = 20 * 1024 * 1024
 // Base64 plus JSON is bounded below the Workers isolate memory budget. Sequential uploads
@@ -36,12 +37,17 @@ function classify(name: string) {
 function capability(p: Provider, names: string[]) {
   const model = p.model.toLowerCase()
   const fileModel = p.kind === 'bailian' && (model.startsWith('qwen-long') || model === 'qwen-doc-turbo')
-  if (model === 'qwen-doc-turbo' && names.length > 1) fail('qwen-doc-turbo 一次只支持一个文件')
+  const bailianMultimodal = p.kind === 'bailian' && model.startsWith('qwen3.8-')
+  const inlinePdf = bailianMultimodal || ['gemini', 'openrouter', 'openai', 'anthropic'].includes(p.kind)
+  const inlineImage = inlinePdf || p.kind === 'siliconflow' || (p.kind === 'bailian' && model.includes('vl'))
+    || (p.kind === 'deepseek' && ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'].includes(model))
+  if (fileModel && model === 'qwen-doc-turbo' && names.length > 1) fail('qwen-doc-turbo 一次只支持一个文件')
   for (const name of names) {
-    const { type } = classify(name)
-    if (type === 'pdf' && !(p.kind === 'gemini' || (p.kind === 'bailian' && (model.startsWith('qwen3.8-') || fileModel)))) fail('所选模型不支持直接传入 PDF')
+    const { type, mime } = classify(name)
+    if (type === 'pdf' && !fileModel && !inlinePdf) fail('所选模型不支持直接传入 PDF，请切换到支持 PDF 的服务商和模型')
     if (type === 'docx' && !fileModel) fail('DOCX 需要百炼 qwen-long 或 qwen-doc-turbo')
-    if (type === 'image' && !(fileModel || p.kind === 'gemini' || (p.kind === 'deepseek' && model === 'deepseek-flash') || (p.kind === 'bailian' && (model.startsWith('qwen3.8-') || model.includes('vl'))))) fail('所选模型不支持图片')
+    if (type === 'image' && !fileModel && !inlineImage) fail('所选模型不支持图片，请切换到支持图像输入的模型')
+    if (mime === 'image/gif' && p.kind === 'siliconflow') fail('硅基流动图片导入支持 PNG、JPEG 和 WebP，请转换 GIF 后重试')
   }
   return fileModel
 }
@@ -92,9 +98,14 @@ export function extractAssignments(content: string, courses: { id: string; name:
   if (!assignments.length) fail('未识别出独立作业，请检查输入内容')
   return { assignments }
 }
-function responseText(value: unknown, gemini: boolean) {
+function textBlocks(parts: unknown) {
+  if (!Array.isArray(parts)) return ''
+  return parts.map(object).filter(part => part.type === 'text' && typeof part.text === 'string').map(part => part.text).join('')
+}
+
+function responseText(value: unknown, kind: ProviderKind) {
   const root = object(value)
-  if (gemini) {
+  if (kind === 'gemini') {
     const candidate = object(Array.isArray(root.candidates) ? root.candidates[0] : null)
     if (candidate.finishReason === 'MAX_TOKENS') fail('模型输出达到长度上限，请分批识别')
     if (candidate.finishReason && candidate.finishReason !== 'STOP') fail('服务商未完成本次识别，请检查输入或切换模型')
@@ -104,12 +115,21 @@ function responseText(value: unknown, gemini: boolean) {
     if (!text.trim()) fail('服务商没有返回文字内容')
     return text
   }
+  if (kind === 'anthropic') {
+    if (root.stop_reason === 'max_tokens' || root.stop_reason === 'model_context_window_exceeded') fail('Claude 输出达到长度上限，请分批识别')
+    if (root.stop_reason === 'refusal') fail('模型拒绝了本次识别')
+    if (root.stop_reason !== 'end_turn') fail('Claude 未完成本次识别，请检查输入或切换模型')
+    const text = textBlocks(root.content)
+    if (!text.trim()) fail('服务商没有返回文字内容')
+    return text
+  }
   const choice = object(Array.isArray(root.choices) ? root.choices[0] : null)
+  if (root.error != null || choice.finish_reason === 'error') fail('服务商未完成本次识别，请检查模型和配额')
   if (choice.finish_reason === 'length') fail('模型输出达到长度上限，请分批识别')
   if (choice.finish_reason === 'content_filter') fail('服务商拦截了本次识别内容')
   const message = object(choice.message)
   if (typeof message.refusal === 'string' && message.refusal.trim()) fail('模型拒绝了本次识别')
-  const text = typeof message.content === 'string' ? message.content : Array.isArray(message.content) ? message.content.filter(p => object(p).type === 'text').map(p => typeof object(p).text === 'string' ? object(p).text : '').join('') : ''
+  const text = typeof message.content === 'string' ? message.content : textBlocks(message.content)
   if (!text.trim()) fail('服务商没有返回文字内容')
   return text
 }
@@ -135,10 +155,11 @@ export async function handleAi(request: Request, env: Env, store: EntityStore): 
     const selected = store.read('ai_setting', 'assignment_provider_id')?.data?.value
     if (typeof selected !== 'string' || !selected) fail('请先为作业识别指定 AI 服务商')
     const metadata = store.read('provider', selected)?.data
-    if (!metadata || !['bailian', 'deepseek', 'gemini', 'custom'].includes(String(metadata.kind)) || typeof metadata.model !== 'string' || !metadata.model || typeof metadata.base_url !== 'string') fail('服务商配置无效')
-    const provider: Provider = { kind: String(metadata.kind), model: String(metadata.model), base_url: String(metadata.base_url).replace(/\/+$/, '') }
-    const url = new URL(provider.base_url)
+    if (!metadata || !isProviderKind(metadata.kind) || typeof metadata.model !== 'string' || !metadata.model.trim() || typeof metadata.base_url !== 'string') fail('服务商配置无效')
+    let url: URL
+    try { url = new URL(metadata.base_url) } catch { return fail('服务地址无效') }
     if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) fail('服务地址必须使用 HTTPS，且不能包含凭据、查询参数或片段')
+    const provider: Provider = { kind: metadata.kind, model: metadata.model, base_url: url.href.replace(/\/+$/, '') }
     if (provider.kind === 'gemini' && !/^[A-Za-z0-9_.-]+$/.test(provider.model)) fail('Gemini 模型名称无效')
     const key = await readAiCredential(env, selected)
     if (!key) throw new AiError('请在 AI 服务商设置中填写网页 API Key；桌面密钥不会上传', 503)
@@ -151,7 +172,11 @@ export async function handleAi(request: Request, env: Env, store: EntityStore): 
     const prompt = userPrompt.replaceAll('{date}', today).replaceAll('{courses}', JSON.stringify(courses.map(({ name, code }) => ({ name, code })))).replaceAll('{content}', text)
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), files.some(file => classify(file.name).type === 'pdf') ? 360000 : 120000)
-    const headers: Record<string, string> = provider.kind === 'gemini' ? { 'x-goog-api-key': key } : { Authorization: `Bearer ${key}` }
+    const gemini = provider.kind === 'gemini'
+    const anthropic = provider.kind === 'anthropic'
+    const headers: Record<string, string> = gemini ? { 'x-goog-api-key': key }
+      : anthropic ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
+      : { Authorization: `Bearer ${key}` }
     const send = async (path: string, body: BodyInit, json: boolean) => {
       const response = await fetch(`${provider.base_url}${path}`, { method: 'POST', headers: { ...headers, ...(json ? { 'Content-Type': 'application/json' } : {}) }, body, signal: controller.signal, redirect: 'manual' })
       if (!response.ok) { await response.body?.cancel(); throw new AiError(`服务商请求失败 (${response.status})，请检查私密配置、模型和配额`, 502) }
@@ -170,17 +195,34 @@ export async function handleAi(request: Request, env: Env, store: EntityStore): 
           if (typeof result.id !== 'string' || !result.id || result.id.length > 512) fail('服务商文件上传未返回有效 ID')
           uploaded.push(result.id)
         } else {
+          if (anthropic && type === 'image' && blob.size > 7_500_000) fail('Claude 单张图片不能超过 7.5 MB，请缩小图片后重试')
           const encoded = base64(new Uint8Array(await blob.arrayBuffer()))
-          if (provider.kind === 'gemini') parts.push({ inline_data: { mime_type: mime, data: encoded } })
+          if (gemini) parts.push({ inline_data: { mime_type: mime, data: encoded } })
+          else if (anthropic) content.push({ type: type === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: encoded } })
           else if (type === 'pdf') content.push({ type: 'file', file: { file_data: `data:${mime};base64,${encoded}`, filename: file.name } })
           else content.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${encoded}` } })
         }
       }
-      const gemini = provider.kind === 'gemini'
-      const body: Row = gemini ? { systemInstruction: { parts: [{ text: systemPrompt }] }, contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } } : { model: provider.model, messages: [{ role: 'system', content: systemPrompt }, ...uploaded.map(id => ({ role: 'system', content: `fileid://${id}` })), { role: 'user', content: fileModel ? prompt : content }], temperature: 0.1 }
-      if (!gemini && (provider.kind === 'deepseek' || (provider.kind === 'bailian' && ['qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-max', 'qwen3.7-plus', 'qwen3.7-flash', 'qwen-long'].some(prefix => provider.model.toLowerCase().startsWith(prefix))))) body.response_format = { type: 'json_object' }
-      const result = await send(gemini ? `/models/${provider.model}:generateContent` : '/chat/completions', JSON.stringify(body), true)
-      return Response.json(extractAssignments(responseText(result, gemini), courses), { headers: { 'Cache-Control': 'no-store' } })
+      let path: string
+      let body: Row
+      if (gemini) {
+        path = `/models/${provider.model}:generateContent`
+        body = { systemInstruction: { parts: [{ text: systemPrompt }] }, contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json' } }
+      } else if (anthropic) {
+        path = '/messages'
+        body = { model: provider.model, max_tokens: 8192, system: systemPrompt, messages: [{ role: 'user', content }] }
+      } else {
+        path = '/chat/completions'
+        const minimalChat = ['openrouter', 'openai', 'siliconflow'].includes(provider.kind)
+        const userContent = fileModel || (minimalChat && !files.length) ? prompt : content
+        const instructionRole = provider.kind === 'openai' && /^(gpt-[56]|o[1-9])/i.test(provider.model) ? 'developer' : 'system'
+        body = { model: provider.model, messages: [{ role: instructionRole, content: systemPrompt }, ...uploaded.map(id => ({ role: 'system', content: `fileid://${id}` })), { role: 'user', content: userContent }] }
+        if (!minimalChat) body.temperature = 0.1
+        if (provider.kind === 'openai') body.store = false
+        if (provider.kind === 'deepseek' || (provider.kind === 'bailian' && ['qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-max', 'qwen3.7-plus', 'qwen3.7-flash', 'qwen-long'].some(prefix => provider.model.toLowerCase().startsWith(prefix)))) body.response_format = { type: 'json_object' }
+      }
+      const result = await send(path, JSON.stringify(body), true)
+      return Response.json(extractAssignments(responseText(result, provider.kind), courses), { headers: { 'Cache-Control': 'no-store' } })
     } finally { clearTimeout(timeout) }
   } catch (error) {
     // Do not expose provider body, URL, user content, request headers, or infrastructure errors.

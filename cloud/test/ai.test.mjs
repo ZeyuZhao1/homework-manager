@@ -6,9 +6,11 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 const temp = await mkdtemp(join(tmpdir(), 'homework-ai-test-'))
+const providersUrl = new URL('../../modules/assignment-import/providers.ts', import.meta.url).href
+const { providerPresets } = await import(providersUrl)
 for (const name of ['ai', 'ai-prompts', 'ai-credentials']) {
   const source = await readFile(new URL(`../src/${name}.ts`, import.meta.url), 'utf8')
-  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("'./ai-prompts'", "'./ai-prompts.mjs'").replace("'./ai-credentials'", "'./ai-credentials.mjs'")
+  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("'./ai-prompts'", "'./ai-prompts.mjs'").replace("'./ai-credentials'", "'./ai-credentials.mjs'").replace("'../../modules/assignment-import/providers'", JSON.stringify(providersUrl))
   await writeFile(join(temp, `${name}.mjs`), js)
 }
 const { readAiCredential, saveAiCredential, deleteAiCredential } = await import(pathToFileURL(join(temp, 'ai-credentials.mjs')))
@@ -57,6 +59,7 @@ test('R2 confirmed image is read only by stored immutable version and encoded fo
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.match(url, /models\/gemini-2.5-flash:generateContent$/); assert.equal(options.headers['x-goog-api-key'], 'ephemeral-test-only')
     const body = JSON.parse(options.body); assert.deepEqual(body.contents[0].parts[1], { inline_data: { mime_type: 'image/png', data: 'AQID' } })
+    assert.deepEqual(body.generationConfig, { responseMimeType: 'application/json' })
     return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: 'private reasoning' }, { text: JSON.stringify([draft]) }] } }] })
   })
   const response = await handleAi(request('', ['f']), environment({ [version]: { size: 3, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer } }), store); assert.equal(response.status, 200)
@@ -107,6 +110,77 @@ test('custom compatible APIs retain text requests without unsupported JSON mode'
     return Response.json({ choices: [{ message: { content: [{ type: 'reasoning', text: 'not data' }, { type: 'text', text: JSON.stringify(draft) }] } }] })
   })
   assert.equal((await handleAi(request(), environment(), setup('custom', 'model'))).status, 200)
+})
+test('new presets send the documented endpoints, headers and content formats', async t => {
+  const bytes = new Uint8Array([1, 2, 3])
+  const file = { size: bytes.length, arrayBuffer: async () => bytes.buffer }
+  const env = environment({ 'content/image/v': file, 'content/pdf/v': file })
+  const mocked = t.mock.method(globalThis, 'fetch', async () => assert.fail('unexpected request'))
+  for (const kind of ['openrouter', 'openai', 'siliconflow', 'anthropic']) {
+    const { base_url, model } = providerPresets[kind]
+    const store = setup(kind, model).add('provider', 'provider', { kind, model, base_url })
+      .add('file', 'image', { name: 'notice.png', cloud_version: 'content/image/v', size: file.size })
+      .add('file', 'pdf', { name: 'notice.pdf', cloud_version: 'content/pdf/v', size: file.size })
+    const ids = kind === 'siliconflow' ? ['image'] : ['image', 'pdf']
+    for (const attachments of [[], ids]) {
+      mocked.mock.mockImplementation(async (url, options) => {
+        assert.equal(options.redirect, 'manual')
+        const body = JSON.parse(options.body)
+        assert.equal(body.model, model)
+        assert.equal(body.temperature, undefined)
+        assert.equal(body.response_format, undefined)
+        if (kind === 'anthropic') {
+          assert.equal(url, `${base_url}/messages`)
+          assert.equal(options.headers['x-api-key'], 'ephemeral-test-only')
+          assert.equal(options.headers['anthropic-version'], '2023-06-01')
+          assert.equal(options.headers.Authorization, undefined)
+          assert.equal(body.max_tokens, 8192)
+          assert.match(body.system, /assignments/)
+          const content = body.messages[0].content
+          assert.equal(content.length, 1 + attachments.length)
+          if (attachments.length) {
+            assert.deepEqual(content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } })
+            assert.deepEqual(content[2], { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'AQID' } })
+          }
+          return Response.json({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'ignored' }, { type: 'text', text: JSON.stringify(draft) }] })
+        }
+        assert.equal(url, `${base_url}/chat/completions`)
+        assert.equal(options.headers.Authorization, 'Bearer ephemeral-test-only')
+        assert.equal(body.store, kind === 'openai' ? false : undefined)
+        assert.equal(body.messages[0].role, kind === 'openai' ? 'developer' : 'system')
+        const content = body.messages[1].content
+        if (attachments.length) {
+          assert.equal(content.length, 1 + attachments.length)
+          assert.deepEqual(content[1], { type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } })
+          if (attachments.length === 2) assert.deepEqual(content[2], { type: 'file', file: { filename: 'notice.pdf', file_data: 'data:application/pdf;base64,AQID' } })
+        } else {
+          assert.match(content, /announcement/)
+        }
+        return compatible(draft)
+      })
+      const response = await handleAi(request('announcement', attachments), env, store)
+      assert.equal(response.status, 200, kind)
+      assert.equal((await response.json()).assignments[0].course_id, 'course')
+    }
+  }
+  assert.equal(mocked.mock.callCount(), 8)
+})
+test('new provider response failures discard partial drafts and remote detail', async t => {
+  const cases = [
+    ['openrouter', { error: { message: 'private' } }, /未完成/],
+    ['openrouter', { choices: [{ finish_reason: 'error', message: { content: JSON.stringify(draft) } }] }, /未完成/],
+    ['anthropic', { stop_reason: 'refusal' }, /拒绝/],
+    ['anthropic', { stop_reason: 'max_tokens' }, /长度上限/],
+  ]
+  const mocked = t.mock.method(globalThis, 'fetch', async () => assert.fail('unexpected request'))
+  for (const [kind, response, pattern] of cases) {
+    mocked.mock.mockImplementation(async () => Response.json({ content: [{ type: 'text', text: JSON.stringify(draft) }], ...response }))
+    const result = await handleAi(request(), environment(), setup(kind, providerPresets[kind].model))
+    assert.equal(result.status, 400)
+    const text = await result.text()
+    assert.match(text, pattern)
+    assert.doesNotMatch(text, /private|Homework/)
+  }
 })
 test('provider response body is bounded even without content-length', async t => {
   let cancelled = false
