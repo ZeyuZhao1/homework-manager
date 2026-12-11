@@ -10,6 +10,19 @@ pub struct AppState {
     pub(crate) restore_preview: Mutex<Option<PreparedRestore>>,
 }
 
+#[cfg(target_os = "macos")]
+impl AppState {
+    pub(crate) fn trim_idle_caches(&self, still_idle: impl FnOnce() -> bool) {
+        if let Ok(conn) = self.db.lock() {
+            if !still_idle() {
+                return;
+            }
+            conn.flush_prepared_statement_cache();
+            let _ = conn.release_memory();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Semester {
     pub id: String,
@@ -263,7 +276,7 @@ fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String
     let courses = conn.prepare("SELECT id,semester_id,name,code,folder_path FROM courses ORDER BY name").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(Course { id:r.get(0)?, semester_id:r.get(1)?, name:r.get(2)?, code:r.get(3)?, folder_path:r.get(4)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
-    let mut assignments = conn.prepare("SELECT id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at FROM assignments ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END,due_at,title").map_err(|e| e.to_string())?
+    let mut assignments = conn.prepare("SELECT id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at FROM assignments WHERE trashed_at IS NULL ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END,due_at,title").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(Assignment { id:r.get(0)?,course_id:r.get(1)?,title:r.get(2)?,description:r.get(3)?,due_at:r.get(4)?,status:r.get(5)?,submission_label:r.get(6)?,submission_url:r.get(7)?,submission_notes:r.get(8)?,source_name:r.get(9)?,source_text:r.get(10)?,created_at:r.get(11)?,updated_at:r.get(12)?,custom_fields:HashMap::new() })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let mut custom_fields: HashMap<String,HashMap<String,String>> = HashMap::new();
@@ -293,7 +306,7 @@ fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String
             Err(_) => { file.missing = true; None }
         }
     }).collect();
-    let links = conn.prepare("SELECT id,assignment_id,file_id,role,page,chapter,problem,note FROM assignment_files").map_err(|e| e.to_string())?
+    let links = conn.prepare("SELECT l.id,l.assignment_id,l.file_id,l.role,l.page,l.chapter,l.problem,l.note FROM assignment_files l JOIN assignments a ON a.id=l.assignment_id WHERE a.trashed_at IS NULL").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(FileLink { id:r.get(0)?,assignment_id:r.get(1)?,file_id:r.get(2)?,role:r.get(3)?,page:r.get(4)?,chapter:r.get(5)?,problem:r.get(6)?,note:r.get(7)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let module_file_links = conn.prepare("SELECT id,module_id,owner_type,owner_id,owner_label,file_id,role,note FROM module_file_links ORDER BY owner_label,created_at").map_err(|e| e.to_string())?
@@ -519,25 +532,65 @@ fn save_course_impl(connection: &mut Connection, payload: Course) -> Result<Stri
 }
 
 #[tauri::command]
-pub fn save_assignment(state: State<'_, AppState>, mut payload: Assignment) -> Result<String, String> {
+pub fn save_assignment(state: State<'_, AppState>, payload: Assignment) -> Result<String, String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    save_assignment_impl(&mut conn, payload, false).map(|result| result.id)
+}
+
+#[derive(Serialize)]
+pub struct AssignmentSaveResult {
+    id: String,
+    assignment: Option<Assignment>,
+    recent_values: Option<HashMap<String, Vec<String>>>,
+}
+
+#[tauri::command]
+pub fn save_assignment_for_view(state: State<'_, AppState>, payload: Assignment) -> Result<AssignmentSaveResult, String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    save_assignment_impl(&mut conn, payload, true)
+}
+
+fn save_assignment_impl(conn: &mut Connection, mut payload: Assignment, return_row: bool) -> Result<AssignmentSaveResult, String> {
     payload.id = id_or_new(&payload.id);
     if payload.title.trim().is_empty() { return Err("作业标题不能为空".into()); }
     if !["todo","doing","done","submitted"].contains(&payload.status.as_str()) { return Err("无效的作业状态".into()); }
     if payload.custom_fields.len() > 40 || payload.custom_fields.iter().any(|(k,v)| k.trim().is_empty() || k.len() > 80 || v.len() > 4000) { return Err("自定义字段数量或长度超出限制".into()); }
     crate::deadline::zone(payload.custom_fields.get(crate::deadline::ZONE_FIELD).map(String::as_str))?;
-    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let created = tx.query_row("SELECT created_at FROM assignments WHERE id=?1", [&payload.id], |r| r.get::<_,String>(0)).optional().map_err(|e| e.to_string())?.unwrap_or_else(now);
-    let updated = now();
-    tx.execute("INSERT INTO assignments(id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id,title=excluded.title,description=excluded.description,due_at=excluded.due_at,status=excluded.status,submission_label=excluded.submission_label,submission_url=excluded.submission_url,submission_notes=excluded.submission_notes,source_name=excluded.source_name,source_text=excluded.source_text,updated_at=excluded.updated_at", params![payload.id,payload.course_id,payload.title.trim(),payload.description,payload.due_at.filter(|v| !v.is_empty()),payload.status,payload.submission_label,payload.submission_url,payload.submission_notes,payload.source_name,payload.source_text,created,updated]).map_err(|e| e.to_string())?;
+    let existing = tx.query_row("SELECT created_at,trashed_at IS NOT NULL FROM assignments WHERE id=?1", [&payload.id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+    }).optional().map_err(|e| e.to_string())?;
+    if existing.as_ref().is_some_and(|(_, trashed)| *trashed) {
+        return Err("作业已移入回收站，请恢复后再编辑".into());
+    }
+    payload.created_at = existing.map(|(created, _)| created).unwrap_or_else(now);
+    payload.updated_at = now();
+    payload.title = payload.title.trim().to_owned();
+    payload.due_at = payload.due_at.filter(|value| !value.is_empty());
+    tx.execute("INSERT INTO assignments(id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id,title=excluded.title,description=excluded.description,due_at=excluded.due_at,status=excluded.status,submission_label=excluded.submission_label,submission_url=excluded.submission_url,submission_notes=excluded.submission_notes,source_name=excluded.source_name,source_text=excluded.source_text,updated_at=excluded.updated_at", params![payload.id,payload.course_id,payload.title,payload.description,payload.due_at,payload.status,payload.submission_label,payload.submission_url,payload.submission_notes,payload.source_name,payload.source_text,payload.created_at,payload.updated_at]).map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM assignment_custom_fields WHERE assignment_id=?1", [&payload.id]).map_err(|e| e.to_string())?;
     for (key,value) in &payload.custom_fields {
         tx.execute("INSERT INTO assignment_custom_fields(assignment_id,field_key,field_value) VALUES (?1,?2,?3)", params![payload.id,key.trim(),value]).map_err(|e| e.to_string())?;
     }
     for (field,value) in [("title",&payload.title),("submission_label",&payload.submission_label),("submission_url",&payload.submission_url),("submission_notes",&payload.submission_notes)] { remember_value(&tx,field,value)?; }
     crate::modules::assignment_saved(&tx, &payload.id)?;
+    let mut result = AssignmentSaveResult { id: payload.id.clone(), assignment: None, recent_values: None };
+    if return_row && !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM recurring_occurrences WHERE assignment_id=?1)", [&payload.id], |row| row.get::<_, bool>(0)
+    ).map_err(|e| e.to_string())? {
+        let mut recent_values = HashMap::new();
+        let mut stmt = tx.prepare("SELECT value FROM recent_values WHERE field=?1 ORDER BY used_at DESC,rowid DESC LIMIT 12").map_err(|e| e.to_string())?;
+        for field in ["title", "submission_label", "submission_url", "submission_notes"] {
+            let values = stmt.query_map([field], |row| row.get(0)).map_err(|e| e.to_string())?
+                .collect::<Result<Vec<String>, _>>().map_err(|e| e.to_string())?;
+            recent_values.insert(field.to_owned(), values);
+        }
+        payload.custom_fields = payload.custom_fields.into_iter().map(|(key, value)| (key.trim().to_owned(), value)).collect();
+        result.assignment = Some(payload);
+        result.recent_values = Some(recent_values);
+    }
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(payload.id)
+    Ok(result)
 }
 
 #[tauri::command]
@@ -601,18 +654,82 @@ fn save_assignments_batch_impl(conn: &mut Connection, payload: BatchAssignmentIn
     Ok(ids)
 }
 
+#[derive(Debug, Serialize)]
+pub struct TrashedAssignment {
+    id: String,
+    title: String,
+    course_id: String,
+    trashed_at: String,
+}
+
+#[tauri::command]
+pub fn list_trashed_assignments(state: State<'_, AppState>) -> Result<Vec<TrashedAssignment>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    read_trashed_assignments(&conn)
+}
+
+fn read_trashed_assignments(conn: &Connection) -> Result<Vec<TrashedAssignment>, String> {
+    let mut query = conn.prepare(
+        "SELECT id,title,course_id,trashed_at FROM assignments WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC,id"
+    ).map_err(|e| e.to_string())?;
+    let rows = query.query_map([], |row| Ok(TrashedAssignment {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        course_id: row.get(2)?,
+        trashed_at: row.get(3)?,
+    })).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn update_trash_state(conn: &Connection, id: &str, trashed: bool) -> Result<(), String> {
+    let date = trashed.then(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    let changed = conn.execute(
+        "UPDATE assignments SET trashed_at=CASE WHEN ?2 IS NULL THEN NULL ELSE coalesce(trashed_at,?2) END WHERE id=?1",
+        params![id,date],
+    ).map_err(|e| e.to_string())?;
+    if changed == 0 { return Err("作业不存在或已删除".into()); }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn trash_assignment(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    update_trash_state(&conn, &id, true)
+}
+
+#[tauri::command]
+pub fn restore_trashed_assignment(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    update_trash_state(&conn, &id, false)
+}
+
+#[tauri::command]
+pub fn purge_trashed_assignment(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    delete_assignment_record(&mut conn, &id, true)
+}
+
 #[tauri::command]
 pub fn delete_assignment(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    delete_assignment_record(&mut conn, &id, false)
+}
+
+fn delete_assignment_record(conn: &mut Connection, id: &str, require_trashed: bool) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    crate::modules::assignment_deleted(&tx, &id)?;
+    if require_trashed && !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=?1 AND trashed_at IS NOT NULL)", [id], |row| row.get::<_, bool>(0),
+    ).map_err(|e| e.to_string())? {
+        return Err("只能永久删除回收站中的作业".into());
+    }
+    crate::modules::assignment_deleted(&tx, id)?;
     let affected = {
         let mut stmt = tx.prepare("SELECT l.id,l.file_id,f.path FROM assignment_files l JOIN file_assets f ON f.id=l.file_id WHERE l.assignment_id=?1").map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([&id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?
     };
     for (link_id,file_id,path) in affected {
-        crate::files::record_file_history(&tx,&file_id,&link_id,&id,"unlinked",&path,"因删除作业移除关联")?;
+        crate::files::record_file_history(&tx,&file_id,&link_id,id,"unlinked",&path,"因删除作业移除关联")?;
     }
     tx.execute("DELETE FROM assignments WHERE id=?1", [id]).map_err(|e| e.to_string())?;
     prune_unused_files(&tx)?;
@@ -833,6 +950,43 @@ fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn idle_trim_releases_sqlite_cache_without_closing_the_database() {
+        fn cache_bytes(conn: &Connection) -> i64 {
+            let mut bytes = 0;
+            let mut peak = 0;
+            let result = unsafe { rusqlite::ffi::sqlite3_db_status64(
+                conn.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+                &mut bytes, &mut peak, 0,
+            ) };
+            assert_eq!(result, rusqlite::ffi::SQLITE_OK);
+            bytes
+        }
+
+        let directory = std::env::temp_dir().join(format!("homework-cache-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let _cleanup = RestoreStage(directory.clone());
+        let conn = Connection::open(directory.join("test.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cache_test (data BLOB);
+             WITH RECURSIVE rows(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM rows WHERE n < 64)
+             INSERT INTO cache_test SELECT zeroblob(32768) FROM rows;"
+        ).unwrap();
+        let state = AppState { db: Mutex::new(conn), modules_dir: directory, restore_preview: Mutex::new(None) };
+        let before = cache_bytes(&state.db.lock().unwrap());
+        state.trim_idle_caches(|| false);
+        assert_eq!(cache_bytes(&state.db.lock().unwrap()), before);
+        state.trim_idle_caches(|| true);
+        let conn = state.db.lock().unwrap();
+        let after = cache_bytes(&conn);
+        assert!(before - after > 512 * 1024, "cache bytes before {before}, after {after}");
+        println!("SQLite cache before {before} bytes, after {after} bytes");
+        assert_eq!(conn.execute("INSERT INTO cache_test VALUES (zeroblob(1))", []).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM cache_test", [], |row| row.get::<_, i64>(0)).unwrap(), 65);
+    }
+
     #[test]
     fn status_only_write_does_not_overwrite_other_fields_or_resurrect_a_row() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -860,6 +1014,44 @@ mod tests {
         ).unwrap();
         let items = read_assignment_file_history(&conn, "a").unwrap();
         assert_eq!(items.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(), ["renamed", "removed"]);
+    }
+
+    #[test]
+    fn trash_retains_links_and_checkpoint_until_permanent_removal() {
+        let directory = std::env::temp_dir().join(format!("homework-trash-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let _cleanup = RestoreStage(directory.clone());
+        let mut conn = Connection::open_in_memory().unwrap();
+        legacy_schema(&conn);
+        crate::modules::initialize(&conn, &directory).unwrap();
+        crate::sync::migrate(&conn).unwrap();
+        crate::assignment_workflow::migrate(&conn).unwrap();
+        let file = directory.join("answer.pdf");
+        std::fs::write(&file, b"fixture").unwrap();
+        conn.execute("UPDATE file_assets SET path=?1 WHERE id='f'", [file.to_str().unwrap()]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO assignment_files(id,assignment_id,file_id,role) VALUES('link','a','f','solution');
+             INSERT INTO assignment_checkpoints VALUES('a','link','answer.pdf','3','Continue','now');",
+        ).unwrap();
+        assert!(delete_assignment_record(&mut conn, "a", true).is_err());
+        update_trash_state(&conn, "a", true).unwrap();
+        assert_eq!(read_trashed_assignments(&conn).unwrap()[0].id, "a");
+
+        let app = AppState { db: Mutex::new(conn), modules_dir: directory.join("modules"), restore_preview: Mutex::new(None) };
+        let hidden = read_snapshot(&app, false).unwrap();
+        assert!(hidden.assignments.is_empty() && hidden.links.is_empty());
+        {
+            let conn = app.db.lock().unwrap();
+            update_trash_state(&conn, "a", false).unwrap();
+            assert_eq!(conn.query_row("SELECT note FROM assignment_checkpoints WHERE assignment_id='a'", [], |row| row.get::<_, String>(0)).unwrap(), "Continue");
+        }
+        assert_eq!(read_snapshot(&app, false).unwrap().links[0].id, "link");
+        let mut conn = app.db.lock().unwrap();
+        update_trash_state(&conn, "a", true).unwrap();
+        delete_assignment_record(&mut conn, "a", true).unwrap();
+        assert!(read_trashed_assignments(&conn).unwrap().is_empty());
+        assert_eq!(conn.query_row("SELECT count(*) FROM assignment_checkpoints", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(std::fs::read(file).unwrap(), b"fixture");
     }
 
     #[test]
@@ -1004,7 +1196,7 @@ mod tests {
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='f'",[],|r|r.get::<_,String>(0)).unwrap(),crate::files::normal_path(&notes));
         restore_impl(&mut conn,backup.to_str().unwrap()).unwrap();
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='f'",[],|r|r.get::<_,String>(0)).unwrap(),reference);
-        assert_eq!(conn.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),10);
+        assert_eq!(conn.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),crate::assignment_workflow::SCHEMA_VERSION);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1070,7 +1262,7 @@ mod tests {
         assert_eq!(field,"第 3 周");
         assert_eq!(common,"textbook");
         let version: i64 = conn.query_row("PRAGMA user_version",[],|row|row.get(0)).unwrap();
-        assert_eq!(version,10);
+        assert_eq!(version,crate::assignment_workflow::SCHEMA_VERSION);
         conn.execute_batch(
             "INSERT INTO assignment_checkpoints VALUES ('a',NULL,'','','检查第 3 题','now');
             INSERT INTO assignment_activity VALUES ('receipt','a','{\"kind\":\"submission\",\"saved_at\":\"now\",\"destination\":\"\",\"file\":null,\"receipt\":\"回执\",\"confirmed\":true}');",

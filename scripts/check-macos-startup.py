@@ -1,6 +1,7 @@
 """Check the actual app inside a macOS DMG without touching the user's profile."""
 
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -9,7 +10,7 @@ import tempfile
 import time
 
 
-def verify_startup(executable, profile, version):
+def verify_startup(executable, profile, version, expected_version):
     data = profile / 'Library/Application Support/app.homeworkbook.local'
     data.mkdir(parents=True)
     database = data / 'homework.db'
@@ -27,8 +28,9 @@ def verify_startup(executable, profile, version):
                 while time.monotonic() < deadline and app.poll() is None:
                     if database.exists():
                         with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as conn:
-                            if conn.execute('PRAGMA user_version').fetchone()[0] == 10:
+                            if conn.execute('PRAGMA user_version').fetchone()[0] == expected_version:
                                 assert conn.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+                                assert 'trashed_at' in {row[1] for row in conn.execute('PRAGMA table_info(assignments)')}
                                 if version is not None:
                                     assert conn.execute("SELECT name FROM semesters WHERE id='smoke-test'").fetchone() == ('Sample Semester',)
                                 break
@@ -54,15 +56,20 @@ def verify_startup(executable, profile, version):
 
 def main():
     dmg = Path(sys.argv[1]).resolve(strict=True)
+    migration = Path(__file__).resolve().parents[1] / "src-tauri/src/assignment_workflow.rs"
+    expected_version = int(re.search(r"const SCHEMA_VERSION: i64 = (\d+);", migration.read_text()).group(1))
     with tempfile.TemporaryDirectory(prefix='homework-macos-smoke-') as temp:
         root = Path(temp)
         mount = root / 'image'
         mount.mkdir()
         subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, dmg], check=True)
         try:
-            executable = mount / '作业簿.app/Contents/MacOS/homework-manager'
+            app = mount / '作业簿.app'
+            executable = app / 'Contents/MacOS/homework-manager'
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
+            print('App bundle signature verified', flush=True)
             for version in (None, 8, 9, 10, 99):
-                verify_startup(executable, root / f'schema-{version}', version)
+                verify_startup(executable, root / f'schema-{version}', version, expected_version)
         finally:
             subprocess.run(['hdiutil', 'detach', mount], check=True)
 

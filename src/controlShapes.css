@@ -26,8 +26,7 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 25%, transparent);
 }
 
-:where(.app-shell:not([data-native-workspace])) .detail-actions .detail-menu,
-.assignment-search-row > select {
+:where(.app-shell:not([data-native-workspace])) .detail-actions .detail-menu {
   min-height: 36px;
   padding-inline-start: 12px;
   border: 1px solid var(--field-border);
@@ -36,24 +35,112 @@
   color: var(--text);
   font-size: 13px;
 }
+:where(.app-shell:not([data-native-workspace])) .detail-actions .detail-more { inline-size: 76px; }
 
 :where(.app-shell:not([data-native-workspace])) .detail-actions .status-select {
   min-height: 36px;
   max-width: 100%;
 }
 
+#root .filter-control:not([data-native-installed]) {
+  min-width: 0;
+  min-height: 36px;
+  padding-inline: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background-color: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+}
+#root select.filter-control:not([data-native-installed]) { padding-inline-end: 28px; }
+#root button.filter-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-weight: 600;
+}
+#root button.date-filter-toggle {
+  justify-content: space-between;
+  gap: 10px;
+  text-align: start;
+}
+#root button.filter-control.save-view-action {
+  color: var(--muted);
+  background: transparent;
+}
+#root button.filter-control.save-view-action:hover { color: var(--text); }
+#root select.filter-control { text-align: start; }
+#root .filter-control > svg { flex: none; }
+#root .filter-control:not(.search-field):hover { background-color: var(--hover); }
+#root .filter-control[data-filtered] {
+  border-color: var(--blue);
+  background-color: var(--blue-soft);
+  color: var(--blue);
+}
+#root .filter-control:focus-visible,
+#root .mobile-filter-more:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+#root .filter-control-icon { flex: none; width: 36px; padding-inline: 0; }
+.file-page-toolbar > select.filter-control { max-width: 220px; }
+.assignment-status-controls { min-width: 0; }
+
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
-  .app-shell[data-view] .assignment-search-row > select,
-  .mobile-detail-screen .detail-actions > .detail-menu {
-    min-height: 44px;
-    font-size: 16px;
+  #root .filter-control:not([data-native-installed]) { min-height: 44px; }
+  #root select.filter-control:not([data-native-installed]) { font-size: 16px; }
+  #root .filter-control-icon { width: 44px; padding-inline: 0; }
+  .app-shell[data-touch-layout] .file-page-toolbar > select.filter-control { width: 100%; max-width: none; }
+  .app-shell[data-touch-layout] .assignment-status-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
   }
-  .app-shell[data-view="files"] .file-page-toolbar > select {
+  .app-shell[data-touch-layout] .touch-segments {
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface-2);
+  }
+  .app-shell[data-touch-layout] .filter-tabs.touch-segments { margin: 0; overflow: visible; }
+  .app-shell[data-touch-layout] .touch-segments > button {
+    flex: 1 1 0;
+    min-width: 0;
     min-height: 44px;
-    padding-inline: 12px 30px;
-    border: 1px solid var(--field-border);
-    border-radius: 9px;
-    background-color: var(--surface);
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    font-size: 14px;
+    line-height: 1.25;
+  }
+  .app-shell[data-touch-layout] .touch-segments > button[aria-pressed="true"] {
+    border-color: var(--border);
+    background: var(--surface);
+    color: var(--blue);
+    box-shadow: 0 1px 2px #00000010;
+    font-weight: 650;
+  }
+  #root .mobile-detail-screen .detail-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+    align-items: stretch;
+    gap: 8px;
+  }
+  #root .mobile-detail-screen .detail-actions > :is(select, .button) {
+    min-width: 0;
+    min-height: 44px;
+    max-width: 100%;
+    width: 100%;
+    border-radius: 12px;
+  }
+  #root .mobile-detail-screen .detail-actions > select { font-size: 16px; }
+  #root .mobile-detail-screen .detail-actions > .button {
+    padding-inline: 8px;
+    white-space: normal;
   }
 }
 

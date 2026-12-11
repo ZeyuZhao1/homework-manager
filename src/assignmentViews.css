@@ -51,6 +51,8 @@
 .detail-title-row .detail-title h2 { overflow-wrap: anywhere; }
 .detail-close { flex: none; margin-top: -3px; }
 .detail-body .detail-field > div { min-width: 0; overflow-wrap: anywhere; }
+.detail-deadline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.detail-deadline em { white-space: nowrap; font-style: normal; }
 
 .detail-panel .detail-command-bar { margin: -8px 0 14px; }
 .detail-panel .detail-command-bar .detail-actions { justify-content: flex-start; }

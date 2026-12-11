@@ -132,14 +132,38 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
     }
     return assignments.get(id)
   }
-  const changes: SyncMutation[] = [], all = new Map(occurrenceRows.map(o => [o.id, o])), due: { series: Row; occurrence: Row; now: string }[] = []
-  const update = (o: Row) => { all.set(o.id, o); changes.push(mutation('recurring_occurrence', o)) }
+  const changes: SyncMutation[] = [], all = new Map<string, Row>(), due: { series: Row; occurrence: Row; now: string }[] = []
+  const occurrencesBySeries = new Map<string, Map<string, Row>>()
+  const seriesById = new Map(seriesRows.map(series => [series.id, series]))
+  const localTimes = new Map<string, string>()
+  function nowIn(timezone: string) {
+    const cached = localTimes.get(timezone)
+    if (cached !== undefined) return cached
+    const value = zonedNow(now, timezone)
+    localTimes.set(timezone, value)
+    return value
+  }
+  function seriesOccurrences(id: string) {
+    let occurrences = occurrencesBySeries.get(id)
+    if (!occurrences) {
+      occurrences = new Map()
+      occurrencesBySeries.set(id, occurrences)
+    }
+    return occurrences
+  }
+  function remember(o: Row) {
+    all.set(o.id, o)
+    seriesOccurrences(text(o.series_id)).set(o.id, o)
+  }
+  for (const occurrence of occurrenceRows) remember(occurrence)
+  const update = (o: Row) => { remember(o); changes.push(mutation('recurring_occurrence', o)) }
   for (const series of seriesRows) {
     if (archivedCourses.has(text(series.course_id))) continue
     const rule = parse(series.rule_json), dueRule = parse(series.due_rule_json)
-    const localNow = zonedNow(now, text(rule.timezone, text(series.timezone, 'Asia/Shanghai')))
+    const localNow = nowIn(text(rule.timezone, text(series.timezone, 'Asia/Shanghai')))
     if (dueRule.version !== 1) throw new Error('截止规则版本无效')
-    const existing = [...all.values()].filter(o => o.series_id === series.id), byNumber = new Map(existing.map(o => [integer(o.sequence_no, 0), o]))
+    const occurrences = seriesOccurrences(series.id)
+    const existing = [...occurrences.values()], byNumber = new Map(existing.map(o => [integer(o.sequence_no, 0), o]))
     if (series.status === 'ended' || series.status === 'archived') {
       for (const o of existing) if (!o.assignment_id && ['planned','blocked'].includes(text(o.state))) update({ ...o, state: 'cancelled', updated_at: localNow })
       continue
@@ -164,7 +188,7 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
       }
     }
     if (rule.kind === 'sequence') {
-      const sorted = [...all.values()].filter(o => o.series_id === series.id).sort((a,b) => Number(a.sequence_no)-Number(b.sequence_no))
+      const sorted = [...occurrences.values()].sort((a,b) => Number(a.sequence_no)-Number(b.sequence_no))
       for (let i = 1; i < sorted.length; i++) {
         const o = sorted[i], previous = sorted[i-1], a = findAssignment(text(previous.assignment_id))
         const completed = a && (rule.completion_trigger === 'submitted' ? a.status === 'submitted' : ['done','submitted'].includes(text(a.status)))
@@ -174,7 +198,12 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
         }
       }
     }
-    for (const o of all.values()) if (o.series_id === series.id && o.state === 'planned' && !o.assignment_id && o.scheduled_at && text(o.scheduled_at) <= localNow) due.push({ series, occurrence:o, now:localNow })
+    if (!action && due.length <= AUTO_LIMIT) for (const o of occurrences.values()) {
+      if (o.state === 'planned' && !o.assignment_id && o.scheduled_at && text(o.scheduled_at) <= localNow) {
+        due.push({ series, occurrence:o, now:localNow })
+        if (due.length > AUTO_LIMIT) break
+      }
+    }
   }
   const generate = (series: Row, o: Row, localNow: string) => {
     if (o.assignment_id) return text(o.assignment_id)
@@ -193,10 +222,10 @@ function calculate(store: RecurrenceStore, now: Date, action?: { action: string;
     const decisions = action.action === 'catchup' ? action.decisions : [{ occurrence_id:action.id ?? '', action:action.action }]
     if (!decisions?.length || decisions.length > LIMIT) throw new Error('周期操作无效')
     for (const decision of decisions) {
-      const o = all.get(decision.occurrence_id), series = seriesRows.find(s => s.id === o?.series_id)
+      const o = all.get(decision.occurrence_id), series = seriesById.get(text(o?.series_id))
       if (!o || !series) throw new Error('周期节点不存在')
       if (archivedCourses.has(text(series.course_id))) throw new Error('请先恢复已归档的学期')
-      const localNow = zonedNow(now,text(parse(series.rule_json).timezone,text(series.timezone,'Asia/Shanghai')))
+      const localNow = nowIn(text(parse(series.rule_json).timezone,text(series.timezone,'Asia/Shanghai')))
       if (decision.action === 'generate') result = generate(series,o,localNow)
       else if (decision.action === 'skip' && !o.assignment_id && ['planned','blocked','skipped'].includes(text(o.state))) update({ ...o,state:'skipped',updated_at:localNow })
       else throw new Error('该周期操作无效')

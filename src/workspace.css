@@ -36,8 +36,8 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 .brand strong { font-size: 20px; font-weight: 600; }
 .main-nav button, .course-nav button { min-height: 44px; padding: 10px 12px; font-size: 14px; line-height: 20px; gap: 12px; border-radius: 10px; }
 .main-nav button.active, .course-nav button.active { font-weight: 600; }
-.course-nav button { align-items: flex-start; }
-.course-nav button > span { min-width: 0; overflow-wrap: anywhere; }
+.course-nav button { align-items: center; text-align: start; }
+.course-nav button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .course-nav-icon { flex: none; margin-top: 1px; color: var(--muted); }
 .sidebar-section-title { margin-top: 24px; }
 .sidebar-bottom { margin-top: auto; padding-top: 12px; }

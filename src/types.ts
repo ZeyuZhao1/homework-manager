@@ -37,6 +37,8 @@ export interface FileHistoryEvent { id: string; file_id: string; link_id: string
 export interface ModuleFileLink { id: string; module_id: string; owner_type: string; owner_id: string; owner_label: string; file_id: string; role: string; note: string }
 export interface Settings { theme: Theme; naming_template: string }
 export interface Snapshot { semesters: Semester[]; courses: Course[]; assignments: Assignment[]; files: FileAsset[]; links: FileLink[]; module_file_links: ModuleFileLink[]; common_files: CommonFile[]; renames: RenameEvent[]; file_history: FileHistoryEvent[]; settings: Settings; recent_values: Record<string, string[]> }
+export interface TrashedAssignment { id: string; title: string; course_id: string; trashed_at: string }
+export interface AssignmentSaveResult { id: string; assignment?: Assignment | null; recent_values?: Snapshot['recent_values'] | null }
 export interface LinkInput { id: string; assignment_id: string; path: string; role: FileRole; page: string; chapter: string; problem: string; note: string }
 export interface LinkBatchInput { assignment_id: string; paths: string[]; role: FileRole; page: string; chapter: string; problem: string; note: string }
 export interface DirectoryEntry { name: string; path: string; is_dir: boolean }

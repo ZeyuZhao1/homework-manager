@@ -1,0 +1,13 @@
+.assignment-result-actions { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 4px 14px; margin-inline-start: auto; }
+.workspace-results .assignment-trash-entry { color: var(--muted); }
+.workspace-results .assignment-trash-entry:hover { color: var(--blue); }
+.assignment-trash-list { list-style: none; margin: 0; padding: 0; }
+.assignment-trash-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding-block: 10px; border-bottom: 1px solid var(--border); }
+.assignment-trash-list li:last-child { border-bottom: 0; }
+.assignment-trash-list strong, .assignment-trash-list small { display: block; overflow-wrap: anywhere; }
+.assignment-trash-list small { margin-top: 3px; color: var(--muted); }
+.assignment-trash-actions { display: flex; align-items: center; gap: 8px; }
+.assignment-trash-actions .text-link { min-height: 36px; white-space: nowrap; }
+@media (pointer: coarse) {
+  .workspace-results .assignment-trash-entry, .assignment-trash-actions .text-link { min-height: 44px; }
+}

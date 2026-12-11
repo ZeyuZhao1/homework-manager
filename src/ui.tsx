@@ -6,14 +6,17 @@ import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
 import { AlertCircle, CheckCircle2, ChevronRight, Clock3, ExternalLink, File, FileText, History, Pencil, Plus, X } from 'lucide-react'
 import { service } from './service'
+import { webSync } from './sync/web'
 import { attachmentName, attachmentLocation, attachmentHint, canOpenAttachment, readableFileName, isCloudReference, isDriveReference } from './filePresentation'
 import { PrintFileActions } from './printing'
 import { FileContextMenu } from './FileContextMenu'
 import { roleLabels, statusLabels } from './types'
+import type { WorkflowAction } from './assignmentWorkflow'
 import type { Assignment, Course, FileAsset, FileHistoryEvent, FileLink, FileRole, ModuleDescriptor, Status } from './types'
 import './assignmentList.css'
 import './assignmentViews.css'
 
+const SharedCheckpointDialog = lazy(() => import('./SharedCheckpointDialog'))
 const AssignmentWorkflowPanel = lazy(() => import('./AssignmentWorkflowPanel'))
 
 export function errorText(error: unknown) { return error instanceof Error ? error.message : String(error) }
@@ -197,7 +200,9 @@ function LinkedFile({ link, file, printModules, onEdit, onRename, onRelink }: { 
   } />
 }
 
-export function AssignmentDetail({ item, course, links, files, fileHistory, onEdit, onDelete, onAddFile, onEditLink, onRename, onStatus, onRelink, printModules, onClose, addon, onWorkflowChanged }: { item: Assignment; course?: Course; links: FileLink[]; files: FileAsset[]; fileHistory: FileHistoryEvent[]; onEdit: () => void; onDelete: () => void; onAddFile: (role: FileRole) => void; onEditLink: (link: FileLink) => void; onRename: (link: FileLink) => void; onStatus: (status: Status) => void | Promise<void>; onRelink: (file: FileAsset) => void; printModules: ModuleDescriptor[]; onClose?: () => void; addon?: ReactNode; onWorkflowChanged: () => Promise<void> }) {
+export function AssignmentDetail({ item, course, links, files, fileHistory, onEdit, onDelete, onAddFile, onEditLink, onRename, onStatus, onRelink, printModules, onClose, addon, onWorkflowChanged }: { item: Assignment; course?: Course; links: FileLink[]; files: FileAsset[]; fileHistory: FileHistoryEvent[]; onEdit: () => void; onDelete?: () => void; onAddFile: (role: FileRole) => void; onEditLink: (link: FileLink) => void; onRename: (link: FileLink) => void; onStatus: (status: Status) => void | Promise<void>; onRelink: (file: FileAsset) => void; printModules: ModuleDescriptor[]; onClose?: () => void; addon?: ReactNode; onWorkflowChanged: () => Promise<void> }) {
+  const [checkpointRevision, setCheckpointRevision] = useState(0)
+  const [workflowAction, setWorkflowAction] = useState<{ assignmentId: string; action: WorkflowAction } | null>(null)
   const commandBar = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const bar = commandBar.current
@@ -294,23 +299,49 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
           }}>
           <option value="" disabled>添加附件</option><option value="prompt">添加材料…</option><option value="solution">添加解答…</option>
         </select>
+        {item.status === 'done' ? <button type="button" className="button button-quiet" data-native-control="detail-mark-submitted" disabled={statusBusy} onClick={() => void changeStatus('submitted')}>标为已提交</button> : null}
+        <button className="button button-quiet detail-secondary detail-web-action" onClick={onEdit}><Pencil size={16} />编辑</button>
         <select className="detail-menu detail-more" data-native-control="detail-more" data-native-pull-down
           aria-label="更多作业操作" value="" onChange={event => {
-            if (event.currentTarget.value === 'edit') onEdit()
-            if (event.currentTarget.value === 'delete') onDelete()
-            if (event.currentTarget.value === 'ready') void changeStatus('done')
+            const action = event.currentTarget.value
+            if (action === 'edit') onEdit()
+            if (action === 'delete') onDelete?.()
+            if (action === 'ready') void changeStatus('done')
+            if (action === 'submission' || action === 'revision' || action === 'checkpoint' || action === 'shared-checkpoint') {
+              setWorkflowAction({ assignmentId: item.id, action })
+            }
           }}>
-          <option value="" disabled>更多</option>{(item.status === 'todo' || item.status === 'doing') && !statusBusy ? <option value="ready">标为待提交</option> : null}<option value="edit">编辑作业…</option><option value="delete">删除作业…</option>
+          <option value="" disabled>更多</option>
+          {(item.status === 'todo' || item.status === 'doing') && !statusBusy ? <option value="ready">标为待提交</option> : null}
+          <option value="edit">编辑作业…</option>
+          {!service.isCloud ? <>
+            <option value="submission">提交检查…</option>
+            <option value="revision">公告修订…</option>
+            <option value="checkpoint">续做位置…</option>
+          </> : null}
+          {service.isDesktop || service.isCloud && webSync.supportsSharedCheckpoint ? <option value="shared-checkpoint">跨设备续做…</option> : null}
+          {onDelete ? <option value="delete">移入回收站</option> : null}
         </select>
-        <button className="button button-quiet detail-secondary detail-web-action" onClick={onEdit}><Pencil size={16} />编辑</button>
-        {item.status === 'done' ? <button type="button" className="button button-quiet" data-native-control="detail-mark-submitted" disabled={statusBusy} onClick={() => void changeStatus('submitted')}>标记已提交</button> : null}
       </div>
     </div>
     <div className="detail-body" key={item.id} data-native-scroll-under>{statusBusy ? <span className="detail-saving" role="status">保存中…</span> : null}{statusError ? <InlineError>{statusError}</InlineError> : null}
-    <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text"> · 已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}
-    {!service.isCloud ? <Suspense fallback={null}>
-      <AssignmentWorkflowPanel key={item.id} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged} />
-    </Suspense> : null}
+    <div className="detail-columns">
+    <div className="detail-column">
+      <h3>截止与提交</h3>
+      <div className="detail-field"><Clock3 size={18} /><div>
+        <small>截止时间</small>
+        <div className="detail-deadline">
+          <span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}</span>
+          {dueState(item) === 'overdue' ? <em className="danger-text">已逾期</em> : null}
+        </div>
+      </div></div>
+      <div className="detail-field"><ExternalLink size={18} /><div>
+        <small>提交到</small>
+        {item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => {
+          void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`))
+        }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}
+      </div></div>
+      {item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}
     </div>
       {links.length ? <>
         <div className="detail-column">
@@ -336,7 +367,15 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
     </div>
     {addon}
     {getPlannedStart(item) ? <div className="detail-notes"><h3>计划开始时间</h3><p>{fullDate(getPlannedStart(item))}</p></div> : null}
-    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}{service.isDesktop || fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{!service.isDesktop || desktopHistoryReady && !desktopHistory.error ? `${historyEvents.length} 条` : ''}</em></summary>{historyOpen ? (
+    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}
+    {!service.isCloud ? <Suspense fallback={null}>
+      <AssignmentWorkflowPanel key={checkpointRevision} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged}
+        action={workflowAction?.assignmentId === item.id && workflowAction.action !== 'shared-checkpoint' ? workflowAction.action : null} onCloseAction={() => setWorkflowAction(null)} />
+    </Suspense> : null}
+    {workflowAction?.assignmentId === item.id && workflowAction.action === 'shared-checkpoint' ? <Suspense fallback={null}>
+      <SharedCheckpointDialog assignmentId={item.id} links={links} files={files} onClose={() => setWorkflowAction(null)} onLocalSaved={() => setCheckpointRevision(value => value + 1)} />
+    </Suspense> : null}
+    {service.isDesktop || fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{!service.isDesktop || desktopHistoryReady && !desktopHistory.error ? `${historyEvents.length} 条` : ''}</em></summary>{historyOpen ? (
       service.isDesktop && !desktopHistoryReady ? <p className="history-empty" role="status">正在读取文件历史…</p> :
       service.isDesktop && desktopHistory?.error ? <div className="history-empty"><InlineError>{desktopHistory.error}</InlineError><button type="button" className="button button-quiet" onClick={() => { setDesktopHistory(null); setHistoryRetry(value => value + 1) }}>重试</button></div> :
       nonEmptyHistoryGroups.length ? <div className="assignment-history-groups">{nonEmptyHistoryGroups.map(group => <section key={group.key}><h4>{group.label}</h4>{group.events.slice(0,30).map(event => { const asset = filesById.get(event.file_id); return <div className="assignment-history-row" key={event.id}><span className={`file-history-dot event-${event.event_type}`} /><div><div><strong>{historyLabels[event.event_type] || event.event_type}</strong><time>{fullDate(event.occurred_at)}</time></div><button className="assignment-history-file" title={asset ? attachmentLocation(asset) : fileName(event.path)} disabled={!canOpenAttachment(asset, service.isCloud)} onClick={() => { if (asset) void service.openFile(asset.id).catch(error => window.alert(`打开文件失败：${errorText(error)}`)) }}>{asset ? attachmentName(asset) : fileName(event.path)}</button>{event.details ? <small>{event.details}</small> : null}</div></div> })}</section>)}</div> : <div className="history-empty">尚无文件历史；关联解答或题目文件后会开始记录。</div>) : null}</details> : null}{item.source_name || item.source_text ? <details className="source-detail"><summary>来源内容 {item.source_name ? `· ${item.source_name}` : ''}</summary><p>{item.source_text || '没有保存来源原文'}</p></details> : null}</div></div></section>

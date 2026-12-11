@@ -2,6 +2,8 @@ import { ApiError } from './store'
 import type { SyncDevice } from '../../src/sync/protocol'
 const LAST_SEEN_INTERVAL_MS = 5 * 60_000
 export const json=(data:unknown,status=200,headers?:HeadersInit)=>Response.json(data,{status,headers:{'Cache-Control':'no-store',...headers}})
+export const jsonBody=(encoded: string | ReadableStream<Uint8Array>) =>
+  new Response(encoded,{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}})
 export const secret=()=>crypto.randomUUID()+crypto.randomUUID()
 export async function secretMatches(a:string,b:string){const encoder=new TextEncoder();const [left,right]=await Promise.all([crypto.subtle.digest('SHA-256',encoder.encode(a)),crypto.subtle.digest('SHA-256',encoder.encode(b))]);return crypto.subtle.timingSafeEqual(left,right)}
 export async function hash(value:string) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),n=>n.toString(16).padStart(2,'0')).join('') }

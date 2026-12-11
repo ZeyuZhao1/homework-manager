@@ -49,9 +49,12 @@
 @media(prefers-reduced-motion:reduce){.history-section>summary svg{transition:none}}
 
 /* Keep long course and history text inside their cards without covering actions. */
-.workspace-settings .semester-settings-heading>div{flex:1;min-width:0}
+.workspace-settings .semester-settings-heading > div:first-child { flex: 1 1 100px; min-width: 0; }
 .workspace-settings .semester-settings-heading strong,.workspace-settings .course-settings-row span{overflow-wrap:anywhere}
-.workspace-settings .semester-settings-heading>.button,.workspace-settings .semester-settings-heading>.icon-button{flex:none}
+.semester-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.semester-settings-actions > :is(button, select) { flex: none; }
+.semester-settings-actions > .mobile-add-course { margin-inline-start: 0; }
+#root .semester-actions-menu { width: 5.25rem; text-align: start; }
 .file-history-event>div{min-width:0}
 .file-history-heading{flex-wrap:wrap}
 .file-history-event p,.file-history-event .muted{overflow-wrap:anywhere}
@@ -78,6 +81,9 @@
 .file-workspace .file-page-actions .file-history-toggle { color: var(--muted); background: transparent; }
 .file-workspace .file-relation-details > summary { min-height: 27px; }
 .workspace-results button { display: inline-flex; align-items: center; gap: 5px; }
+.file-workspace .workspace-results { flex-wrap: wrap; }
+.file-result-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-inline-start: auto; }
+.file-result-actions button { min-height: 36px; }
 .workspace-settings .course-settings-row { min-height: 47px; gap: 11px; }
 .workspace-settings .course-settings-row small { font-weight: 400; }
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
@@ -217,9 +223,13 @@
   gap: 8px;
 }
 .course-settings-with-template + .course-settings-with-template { border-top: 1px solid var(--border); }
-.course-settings-with-template > .button { min-height: 34px; white-space: nowrap; }
+.course-template-action { min-height: 36px; padding-inline: 8px; justify-content: center; color: var(--muted); font-size: 13px; }
+.course-template-action:hover { color: var(--blue); }
 .course-settings-with-template > .course-settings-row { min-width: 0; }
 .course-settings-row > svg { flex: none; }
+@media (pointer: coarse) {
+  .file-result-actions button, .course-template-action { min-height: 44px; }
+}
 @media (max-width: 380px) {
   .workspace-settings .settings-card-title { flex-wrap: wrap; }
   .workspace-settings .settings-card-title > .button { margin-inline-start: 0; }
@@ -254,5 +264,4 @@
   }
 }
 
-.workspace-settings .semester-settings-heading { flex-wrap: wrap; }
-.workspace-settings .semester-settings-heading > div { flex-basis: 120px; }
+.workspace-settings .semester-settings-heading { flex-wrap: wrap; align-items: center; }

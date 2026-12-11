@@ -507,14 +507,16 @@ try {
 | Tauri 命令 | 参数及行为 |
 | --- | --- |
 | `sync_status` | 读取本地开关、连接、队列、游标、错误、基线数量及 `service_config_path`；从 `services.json` 解析服务，换源后不复用旧授权，不请求网络 |
+| `sync_runtime_status` | 自动运行时只读取 `enabled,connected,pending,cursor`；`pending` 表示有待处理队列、基线阶段或服务兼容性检查 |
 | `sync_open_service_config_directory` | 仅打开固定用户配置目录；配置损坏时仍可用，不接受任意路径，不请求网络 |
 | `sync_pair_start` | `serverUrl,deviceName`，申请短时配对，轮询秘密保存在系统凭据库 |
 | `sync_pair_poll` | 领取配对结果并保存设备凭据，前端不接收 Token |
 | `sync_bootstrap` | `serverUrl,deviceName,bootstrapSecret`，首台设备初始化；Secret 不持久化 |
 | `sync_set_enabled` | `enabled`，首次显式开启采集基线；关闭停止同步请求 |
 | `sync_now` | 推送有序幂等操作、分页拉取、原子回放、确认队列；基线 begin/complete 保护周期迁移 |
+| `sync_now_automatic` | 与手动同步使用同一分页与回放逻辑，返回轻量运行态；macOS 窗口不可见时取消自动操作 |
 | `sync_watch_start` | `id, events`，由已启用同步的桌面原生层打开通知连接；Tauri Channel 发送 `{ type: "notice", cursor }` 或 `{ type: "closed", reason }` |
-| `sync_watch_stop` | `id`，终止对应的通知连接；暂停同步和断开授权也会终止连接 |
+| `sync_watch_stop` | `id`，终止对应的通知连接；暂停同步和断开授权也会终止连接。macOS 主窗口关闭时由原生层兜底停止通知连接 |
 | `sync_devices` | 联网查询授权设备，只有明确操作或已开启同步时调用 |
 | `sync_approve_pair` | `code`，已授权设备批准新设备 |
 | `sync_revoke_device` | `deviceId`，撤销指定设备，释放其待完成基线保护 |
@@ -562,3 +564,17 @@ Drive 引用可通过原有 `linkFile` / `linkFilesBatch` 关联并设置用途�
 - `get_cloud_ai_config` 读取已配对云端的服务商状态、首选与备用顺序。Worker 路由为 `GET /api/ai/desktop/config`，由桌面设备 Bearer 授权。客户端只接收配置和凭据可用状态。
 - `analyze_assignment_in_cloud` 接收 `{payload:{text,paths,request_id,provider_ids,confirm_upload,timezone}}`，通过 `POST /api/ai/desktop/analyze` 转发。无附件使用 JSON；附件使用受限 multipart 的 `input` JSON 和重复 `attachments` 文件字段，并要求 `X-AI-Upload-Confirmed: true`。使用同一取消命令，响应仍为待审核草稿。
 - `POST /api/ai/providers/:id/credential/upgrade` 从已授权的同源网页提交 `{kind,base_url}`，核对目标地址后升级旧密文。云端凭据不会进入桌面 API 参数、快照或备份。
+
+
+## 作业回收站与跨设备续做
+
+| TypeScript 调用 | 桌面命令 | 行为 |
+| --- | --- | --- |
+| `saveAssignmentForView(payload)` | `save_assignment_for_view` | 常规保存返回作业和最近字段值；周期作业沿用快照刷新 |
+| `listTrashedAssignments()` | `list_trashed_assignments` | 返回回收站作业摘要 |
+| `trashAssignment(id)` | `trash_assignment` | 标记移入回收站并保留作业与关联 |
+| `restoreTrashedAssignment(id)` | `restore_trashed_assignment` | 清除回收站标记 |
+| `purgeTrashedAssignment(id)` | `purge_trashed_assignment` | 彻底删除回收站中的作业并保留文件审计 |
+| `readSharedCheckpoint(assignmentId)` | `read_shared_checkpoint` | 从已授权的个人云读取可选的位置 |
+| `writeSharedCheckpoint(assignmentId, input)` | `write_shared_checkpoint` | 保存下一步说明、页码与可选逻辑关联标识 |
+| `deleteSharedCheckpoint(assignmentId)` | `delete_shared_checkpoint` | 清除云端副本 |

@@ -21,6 +21,7 @@ class Store {
   add(type, id, data) { this.rows.set(`${type}:${id}`, { entity_type: type, entity_id: id, data, seq: 1 }); return this }
   read(type, id) { return this.rows.get(`${type}:${id}`) }
   snapshot() { return { entities: [...this.rows.values()] } }
+  listLive(types) { return [...this.rows.values()].filter(row => types.includes(row.entity_type) && row.data) }
   commit() { assert.fail('AI must never persist unreviewed drafts') }
 }
 const setup = (kind = 'deepseek', model = 'deepseek-flash') => new Store().add('ai_setting', 'assignment_provider_id', { value: 'provider' }).add('provider', 'provider', { kind, model, base_url: 'https://provider.invalid/v1' }).add('course', 'course', { name: 'Calculus', code: 'M1' })
