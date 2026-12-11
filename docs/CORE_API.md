@@ -231,6 +231,10 @@ interface ModuleDescriptor {
 
 `linkModuleFiles({module_id, owner_type, owner_id, owner_label, paths, role, note, course_id?})` / `link_module_files` 新增可选 `course_id`，模块提交普通相对路径时必须提供，绝对输入仍会自动识别所属课程目录。`relinkFile` 对已有课程相对引用可接收以其课程目录为基准的新相对路径。所有关联与位置变更仍由核心写入历史。
 
+桌面端读取快照时，会在已绑定的单一所属课程目录中查找没有相对引用的旧元数据附件。完整扫描后确定唯一文件名匹配（已知文件大小时同时校验），会在同一事务中更新原附件的相对引用并写入 `relocated` 历史。多个附件 ID 可通过相对引用指向已关联的同一份本机文件。共用文件可以打开和打印，改名或撤回改名会报告共用路径冲突，以保留其他附件关联。无法匹配的记录仍可通过 `relinkFile` 手动定位。
+
+Drive 桌面文件使用 `drive://<relative_path>`，由本机 `Settings.drive_desktop_root` 解析。绑定失效时保留引用并标记 `missing=true`。同步的 `drive_path` 与 `course_path` 互斥，设备目录设置不进入同步协议。
+
 ### 4.2 浏览、搜索和打开
 
 | 前端服务 | Tauri 命令 | 输入 | 返回/限制 |
@@ -513,6 +517,8 @@ try {
 | --- | --- |
 | `service.driveRequest(action,payload)` / `drive_request` | 已配对设备显式访问 Drive 状态、授权流程、轮询、链接解析、元数据刷新和断开；暂停同步时仍可用，不触发同步 |
 | `service.registerDriveFiles(files)` / `register_drive_files` | 校验并原子保存 Drive 元数据，返回文件资产 ID；与现有作业/常用文件/周期文件关联共用文件身份 |
+
+`driveRequest('resolve_path', { folder_url, relative_path })` 调用 `POST /api/drive/files/resolve-path`。它在已授权文件夹中逐级按名称查找并返回一个 `{ file: DriveFileInfo }`，多义或不可见路径返回错误。授权流程的 `path_access` 选项可让用户选择需要授权的文件和文件夹，保持 Google 逐文件授权。
 
 `action` 仅允许 `status`、`start`、`poll`、`resolve`、`refresh`、`disconnect`，不能传任意网址或请求路径。读取网页服务时使用已有设备授权；设备凭据不返回前端。
 

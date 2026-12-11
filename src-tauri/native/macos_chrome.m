@@ -72,6 +72,20 @@ API_AVAILABLE(macos(26.0))
 }
 @end
 
+@interface HBCenteredPullDownCell : NSPopUpButtonCell
+@end
+
+@implementation HBCenteredPullDownCell
+- (NSRect)titleRectForBounds:(NSRect)bounds {
+    NSRect title = [super titleRectForBounds:bounds];
+    // Reserve the arrow inset on both sides so the title centers in the capsule.
+    CGFloat inset = MAX(NSMinX(title) - NSMinX(bounds), NSMaxX(bounds) - NSMaxX(title));
+    title.origin.x = NSMinX(bounds) + inset;
+    title.size.width = MAX(0, NSWidth(bounds) - 2 * inset);
+    return title;
+}
+@end
+
 static NSView *HBButtonSurface(NSButton *button) {
     button.bezelStyle = NSBezelStylePush;
     if (@available(macOS 26.0, *)) {
@@ -788,7 +802,12 @@ static void HBApplyTint(NSButton *button, NSView *surface, NSString *tint) {
                 control = segments;
             }
             else if ([kind isEqualToString:@"select"] || [kind isEqualToString:@"menu"]) {
-                NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:[kind isEqualToString:@"menu"]];
+                BOOL pullsDown = [kind isEqualToString:@"menu"];
+                NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:pullsDown];
+                if (pullsDown) {
+                    popup.cell = [[HBCenteredPullDownCell alloc] initTextCell:@"" pullsDown:YES];
+                    popup.alignment = NSTextAlignmentCenter;
+                }
                 popup.controlSize = NSControlSizeLarge;
                 control = popup;
             }

@@ -70,6 +70,7 @@ export interface SyncStatus {
   cursor: number
   last_synced_at: string | null
   error: string | null
+  data_changed?: boolean
 }
 
 export const syncLimits = {

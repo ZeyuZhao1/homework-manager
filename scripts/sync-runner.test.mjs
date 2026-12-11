@@ -29,3 +29,16 @@ test('successful synchronization announces refreshed state and retries after a n
   await runner.tick(); await runner.tick()
   assert.equal(requests,2);assert.equal(refreshes,1)
 })
+
+test('idle desktop synchronization skips reloading the application snapshot', async () => {
+  let changed = false, refreshes = 0
+  const runner = createSyncRunner({
+    status: async () => ({ enabled: true, connected: true }),
+    now: async () => ({ data_changed: changed }),
+  }, () => { refreshes++ })
+  await runner.tick()
+  assert.equal(refreshes, 0)
+  changed = true
+  await runner.tick()
+  assert.equal(refreshes, 1)
+})

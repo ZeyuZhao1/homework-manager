@@ -11,8 +11,8 @@ export function createSyncRunner(adapter: { status(): Promise<SyncStatus>; now()
       try {
         const status = await adapter.status()
         if (stopped || !status.enabled || !status.connected) return
-        await adapter.now()
-        if (!stopped) refreshed()
+        const result = await adapter.now()
+        if (!stopped && result?.data_changed !== false) refreshed()
       } catch {
         // The native service persists its last error for Settings. Avoid repeated toasts.
       } finally { running = false }
