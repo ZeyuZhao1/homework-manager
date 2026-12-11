@@ -20,7 +20,7 @@ async function api<T>(action: string, payload?: unknown, signal?: AbortSignal): 
   if (!service.isCloud) throw new Error('Google Drive 需要连接个人云端，演示模式不可用')
   const routes: Record<string, [string, string]> = {
     status: ['/drive/status', 'GET'], start: ['/drive/flows', 'POST'], disconnect: ['/drive/connection', 'DELETE'],
-    resolve: ['/drive/files/resolve', 'POST'], refresh: ['/drive/files/refresh', 'POST'],
+    resolve: ['/drive/files/resolve', 'POST'], resolve_path: ['/drive/files/resolve-path', 'POST'], refresh: ['/drive/files/refresh', 'POST'],
   }
   if (action === 'poll') {
     const input = payload as { flow_id: string; poll_secret: string }
@@ -45,7 +45,7 @@ function pause(signal?: AbortSignal) {
     if (signal?.aborted) cancel()
   })
 }
-async function flow(purpose: 'connect' | 'pick', file_id?: string, resource_key?: string, signal?: AbortSignal, reserved?: Window | null): Promise<DriveFileInfo[]> {
+async function flow(purpose: 'connect' | 'pick' | 'path_access', file_id?: string, resource_key?: string, signal?: AbortSignal, reserved?: Window | null): Promise<DriveFileInfo[]> {
   const popup = reserved === undefined ? reserveWindow() : reserved
   try {
     const started = await api<DriveFlow>('start', { purpose, ...(file_id ? { file_id } : {}), ...(resource_key ? { resource_key } : {}) }, signal)
@@ -73,6 +73,11 @@ export const driveService = {
   async connect(signal?: AbortSignal) { await flow('connect', undefined, undefined, signal) },
   disconnect: () => api<void>('disconnect'),
   pick: (signal?: AbortSignal) => flow('pick', undefined, undefined, signal),
+  async authorizePath(signal?: AbortSignal) { await flow('path_access', undefined, undefined, signal) },
+  async resolvePath(folder_url: string, relative_path: string, signal?: AbortSignal) {
+    const result = await api<{ file: DriveFileInfo }>('resolve_path', { folder_url, relative_path }, signal)
+    return [result.file]
+  },
   async addUrl(url: string, signal?: AbortSignal) {
     const popup = reserveWindow()
     try {

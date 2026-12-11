@@ -139,6 +139,8 @@ pub struct FileHistoryEvent {
 pub struct Settings {
     pub theme: String,
     pub naming_template: String,
+    #[serde(default)]
+    pub drive_desktop_root: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,7 +241,7 @@ pub fn prune_unused_files(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn setting(conn: &Connection, key: &str, fallback: &str) -> Result<String, String> {
+pub(crate) fn setting(conn: &Connection, key: &str, fallback: &str) -> Result<String, String> {
     Ok(conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional().map_err(|e| e.to_string())?.unwrap_or_else(|| fallback.to_owned()))
 }
 
@@ -247,6 +249,7 @@ pub fn current_settings(conn: &Connection) -> Result<Settings, String> {
     Ok(Settings {
         theme: setting(conn, "theme", "light")?,
         naming_template: setting(conn, "naming_template", "{course_code}-{material}-hw-{scope}")?,
+        drive_desktop_root: Some(setting(conn, crate::course_paths::DRIVE_ROOT_KEY, "")?),
     })
 }
 
@@ -265,6 +268,10 @@ pub async fn load_snapshot(app: tauri::AppHandle, check_files: Option<bool>) -> 
 }
 
 static SNAPSHOT_READS: Mutex<()> = Mutex::new(());
+const SNAPSHOT_FILE_PATH: &str = "CASE
+    WHEN f.path LIKE 'cloud://%' AND s.drive_id IS NULL AND s.course_path LIKE 'course://%' THEN s.course_path
+    WHEN f.path LIKE 'cloud://%' AND s.drive_id IS NULL AND s.drive_path LIKE 'drive://%' THEN s.drive_path
+    ELSE f.path END";
 
 fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String> {
     let _file_checks = if check_files { Some(SNAPSHOT_READS.lock().map_err(|_| "无法读取文件状态")?) } else { None };
@@ -287,11 +294,12 @@ fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String
     }
     drop(stmt);
     for assignment in &mut assignments { assignment.custom_fields = custom_fields.remove(&assignment.id).unwrap_or_default(); }
-    let mut files = conn.prepare("SELECT f.id,f.path,s.name,s.cloud_version IS NOT NULL,s.drive_id,s.drive_resource_key,coalesce(s.drive_unavailable,0),s.mime FROM file_assets f LEFT JOIN sync_files s ON s.id=f.id ORDER BY f.path").map_err(|e| e.to_string())?
+    let mut files = conn.prepare(&format!("SELECT f.id,{SNAPSHOT_FILE_PATH},s.name,s.cloud_version IS NOT NULL,s.drive_id,s.drive_resource_key,coalesce(s.drive_unavailable,0),s.mime FROM file_assets f LEFT JOIN sync_files s ON s.id=f.id ORDER BY f.path")).map_err(|e| e.to_string())?
         .query_map([], |r| { let path: String = r.get(1)?; Ok(FileAsset { id:r.get(0)?, missing: false, path, name:r.get(2)?, cloud_available:r.get(3)?, drive_id:r.get(4)?, drive_resource_key:r.get(5)?, drive_unavailable:r.get(6)?, mime:r.get(7)? }) }).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let course_roots: HashMap<_, _> = courses.iter().map(|course| (course.id.as_str(), &course.folder_path)).collect();
-    let resolve = |path: &str| crate::course_paths::resolve_reference(path, |id| {
+    let drive_root = setting(&conn, crate::course_paths::DRIVE_ROOT_KEY, "")?;
+    let resolve = |path: &str| crate::course_paths::resolve_reference(path, || Ok(drive_root.clone()), |id| {
         course_roots.get(id).map(|root| (*root).clone()).ok_or("文件所属课程不存在".into())
     });
     let local_paths: HashMap<_, _> = files.iter_mut().filter_map(|file| {
@@ -355,8 +363,10 @@ fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String
             Some(old) if old != current => ("content_changed", format!("文件状态发生变化（原大小 {} 字节）",old.0)),
             _ => continue,
         };
-        let stored_now = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [&file_id], |r| r.get::<_,String>(0)).optional().map_err(|e| e.to_string())?;
-        let current_path = crate::course_paths::resolve_reference(stored, |id| {
+        let stored_now = conn.query_row(&format!("SELECT {SNAPSHOT_FILE_PATH} FROM file_assets f LEFT JOIN sync_files s ON s.id=f.id WHERE f.id=?1"), [&file_id], |r| r.get::<_,String>(0)).optional().map_err(|e| e.to_string())?;
+        let current_path = crate::course_paths::resolve_reference(stored, || {
+            setting(&conn, crate::course_paths::DRIVE_ROOT_KEY, "")
+        }, |id| {
             conn.query_row("SELECT folder_path FROM courses WHERE id=?1", [id], |row| row.get(0)).map_err(|error| error.to_string())
         });
         if stored_now.as_ref() != Some(stored) || !current_path.is_ok_and(|(path, current_root)| path == resolved && &current_root == root) { continue; }
@@ -526,6 +536,9 @@ fn save_course_impl(connection: &mut Connection, payload: Course) -> Result<Stri
         for (id, path) in affected {
             crate::files::record_file_history(&conn, &id, "", "", "relocated", &path, &format!("课程目录已更新；原目录：{}", old_root.as_deref().unwrap_or_default()))?;
         }
+    }
+    if !payload.folder_path.trim().is_empty() {
+        crate::course_paths::recover_metadata_only_files(&conn, &payload.id)?;
     }
     conn.commit().map_err(|e| e.to_string())?;
     Ok(payload.id)
@@ -745,11 +758,29 @@ pub fn compact_database(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn save_settings(state: State<'_, AppState>, payload: Settings) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = conn.transaction().map_err(|e| e.to_string())?;
     for (key,value) in [("theme",payload.theme),("naming_template",payload.naming_template)] {
-        conn.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value]).map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value", params![key,value]).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    if let Some(root) = payload.drive_desktop_root {
+        let key = crate::course_paths::DRIVE_ROOT_KEY;
+        if root != setting(&conn, key, "")? {
+            let path = std::path::Path::new(&root);
+            if !root.is_empty() && (!path.is_absolute() || !path.is_dir()) {
+                return Err("请选择可访问的本机 Google Drive 同步文件夹".into());
+            }
+            crate::course_paths::migrate(&conn)?;
+            conn.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,root]).map_err(|e| e.to_string())?;
+            let mut statement = conn.prepare("SELECT id,path FROM file_assets WHERE path LIKE 'drive://%'").map_err(|e| e.to_string())?;
+            let files = statement.query_map([], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?))).map_err(|e| e.to_string())?;
+            for file in files {
+                let (id, path) = file.map_err(|e| e.to_string())?;
+                crate::files::record_file_history(&conn, &id, "", "", "relocated", &path, "本机 Google Drive 同步文件夹已更新")?;
+            }
+        }
+    }
+    conn.commit().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1170,6 +1201,93 @@ mod tests {
         conn.execute_batch("INSERT INTO semesters VALUES('s','Term',''); INSERT INTO courses VALUES('c','s','Course','',''); INSERT INTO assignments(id,course_id,title,created_at,updated_at) VALUES('a','c','Assignment','now','now'); INSERT INTO file_assets VALUES('f','/synthetic/file.pdf');").unwrap();
     }
     #[test]
+    fn desktop_snapshot_recovers_only_unambiguous_legacy_attachments() {
+        use std::fs;
+
+        let temp = std::env::temp_dir().join(format!("homeworkbook-recovery-{}", Uuid::new_v4()));
+        let root = temp.join("course");
+        let materials = root.join("materials");
+        let archive = root.join("archive");
+        fs::create_dir_all(&materials).unwrap();
+        fs::create_dir_all(&archive).unwrap();
+        for name in ["100% 讲义.pdf", "duplicate.pdf", "size.pdf", "mismatch.pdf", "shared.pdf", "claimed.pdf", "occupied.pdf", "cloud-copy.pdf", "portable.pdf"] {
+            fs::write(materials.join(name), b"local").unwrap();
+        }
+        fs::write(archive.join("duplicate.pdf"), b"local").unwrap();
+        fs::write(archive.join("size.pdf"), b"different").unwrap();
+        fs::write(temp.join("outside.pdf"), b"outside").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&temp, root.join("escape")).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        legacy_schema(&conn);
+        crate::modules::initialize(&conn, &temp).unwrap();
+        crate::sync::migrate(&conn).unwrap();
+        conn.execute("UPDATE courses SET folder_path=?1 WHERE id='c'", [root.to_str().unwrap()]).unwrap();
+        conn.execute_batch("INSERT INTO courses VALUES('other','s','Other','','');
+            INSERT INTO file_assets VALUES('already-linked','course://c/materials/occupied.pdf');").unwrap();
+        let cases = [
+            ("legacy", "100% 讲义.pdf", None, None, None, true),
+            ("ambiguous", "duplicate.pdf", None, None, None, false),
+            ("size", "size.pdf", Some(5_i64), None, None, true),
+            ("mismatch", "mismatch.pdf", Some(10), None, None, false),
+            ("shared", "shared.pdf", None, None, None, false),
+            ("claim1", "claimed.pdf", None, None, None, false),
+            ("claim2", "claimed.pdf", None, None, None, false),
+            ("occupied", "occupied.pdf", None, None, None, true),
+            ("outside", "outside.pdf", None, None, None, false),
+            ("cloud-copy", "cloud-copy.pdf", None, Some("v1"), None, false),
+            ("portable", "portable.pdf", None, None, Some("course://c/original/portable.pdf"), false),
+        ];
+        for (id, name, size, cloud_version, reference, _) in cases {
+            let path = reference.map(str::to_owned).unwrap_or_else(|| format!("cloud://{id}"));
+            conn.execute("INSERT INTO file_assets VALUES(?1,?2)", params![id,path]).unwrap();
+            conn.execute("INSERT INTO sync_files(id,name,size,cloud_version,course_path) VALUES(?1,?2,?3,?4,?5)", params![id,name,size,cloud_version,reference]).unwrap();
+            conn.execute("INSERT INTO assignment_files(id,assignment_id,file_id,role) VALUES(?1,'a',?1,'reference')", [id]).unwrap();
+        }
+        conn.execute_batch("INSERT INTO common_files VALUES('other','shared','textbook','Shared');
+            INSERT INTO file_history(id,file_id,event_type,path,occurred_at) VALUES('previous','legacy','linked','cloud://legacy','earlier');").unwrap();
+
+        let tx = conn.unchecked_transaction().unwrap();
+        crate::course_paths::recover_metadata_only_files(&tx, "c").unwrap();
+        crate::course_paths::recover_metadata_only_files(&tx, "c").unwrap();
+        tx.commit().unwrap();
+
+        let state = AppState { db: Mutex::new(conn), modules_dir: temp.clone(), restore_preview: Mutex::new(None) };
+        let snapshot = read_snapshot(&state, true).unwrap();
+        let again = read_snapshot(&state, true).unwrap();
+        for (id, name, _, _, reference, recovered) in cases {
+            let file = snapshot.files.iter().find(|file| file.id == id).unwrap();
+            assert_eq!(!file.missing, recovered, "{id}");
+            assert!(snapshot.links.iter().any(|link| link.id == id && link.file_id == id));
+            let count = again.file_history.iter().filter(|event| event.file_id == id && event.event_type == "relocated").count();
+            assert_eq!(count, usize::from(recovered), "{id}");
+            let conn = state.db.lock().unwrap();
+            let stored: String = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [id], |row| row.get(0)).unwrap();
+            if recovered {
+                assert_eq!(file.path, crate::files::normal_path(&materials.join(name)));
+                let reference = format!("course://c/materials/{}", name.replace('%', "%25"));
+                if id == "occupied" {
+                    assert_eq!(stored, "cloud://occupied");
+                    let alias: String = conn.query_row("SELECT course_path FROM sync_files WHERE id=?1", [id], |row| row.get(0)).unwrap();
+                    assert_eq!(alias, reference);
+                    assert_eq!(crate::course_paths::resolve(&conn, &stored).unwrap(), file.path);
+                    let local = std::path::Path::new(&file.path);
+                    assert!(crate::course_paths::require_unshared_file(&conn, id, &stored, local).is_err());
+                    assert!(crate::course_paths::require_unshared_file(&conn, "already-linked", &reference, local).is_err());
+                } else {
+                    assert_eq!(stored, reference);
+                }
+            } else {
+                assert_eq!(stored, reference.map(str::to_owned).unwrap_or_else(|| format!("cloud://{id}")));
+            }
+        }
+        assert!(again.file_history.iter().any(|event| event.id == "previous"));
+        assert!(fs::read(temp.join("outside.pdf")).unwrap() == b"outside");
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     fn offline_course_rebinding_and_backup_restore_preserve_relative_files_atomically() {
         let root = std::env::temp_dir().join(format!("course-restore-{}",Uuid::new_v4()));
         std::fs::create_dir_all(root.join("materials")).unwrap();
@@ -1177,6 +1295,7 @@ mod tests {
         std::fs::write(&notes, b"test").unwrap();
         let mut conn = Connection::open_in_memory().unwrap();
         legacy_schema(&conn);
+        crate::sync::migrate(&conn).unwrap();
         conn.execute("UPDATE courses SET folder_path=?1 WHERE id='c'",[r"D:\Study\Course"]).unwrap();
         conn.execute("UPDATE file_assets SET path=?1 WHERE id='f'",[r"d:\study\course\materials\notes.pdf"]).unwrap();
         let course = Course { id:"c".into(),semester_id:"missing".into(),name:"Course".into(),code:String::new(),folder_path:root.to_string_lossy().into() };
@@ -1188,7 +1307,6 @@ mod tests {
         let reference: String = conn.query_row("SELECT path FROM file_assets WHERE id='f'",[],|r|r.get(0)).unwrap();
         assert_eq!(reference,"course://c/materials/notes.pdf");
         assert!(std::path::Path::new(&crate::course_paths::resolve(&conn,&reference).unwrap()).is_file());
-        crate::sync::migrate(&conn).unwrap();
         let backup = root.join("backup.db");
         backup_impl(&conn,backup.to_str().unwrap()).unwrap();
         course.folder_path.clear();
@@ -1214,6 +1332,7 @@ mod tests {
           CREATE TABLE file_assets(id TEXT PRIMARY KEY,path TEXT UNIQUE);
           CREATE TABLE assignment_files(id TEXT PRIMARY KEY,assignment_id TEXT,file_id TEXT,role TEXT);
           CREATE TABLE file_history(id TEXT PRIMARY KEY,file_id TEXT,link_id TEXT,assignment_id TEXT,assignment_title TEXT,event_type TEXT,path TEXT,details TEXT,file_size INTEGER,modified_at_ms INTEGER,occurred_at TEXT);
+          CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
           CREATE TABLE recent_values(field TEXT,value TEXT,used_at TEXT,PRIMARY KEY(field,value));").unwrap();
         let make = |title: &str, course_id: &str| Assignment { id:String::new(),course_id:course_id.into(),title:title.into(),description:String::new(),due_at:None,status:"todo".into(),submission_label:String::new(),submission_url:String::new(),submission_notes:String::new(),source_name:"notice".into(),source_text:String::new(),created_at:String::new(),updated_at:String::new(),custom_fields:HashMap::new() };
         let paths = vec![attachment.to_string_lossy().to_string()];

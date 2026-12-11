@@ -3,6 +3,24 @@ import { ApiError, validDriveId, validResourceKey } from './store'
 import { deleteDriveCredential, driveConfigured, readDriveCredential, saveDriveCredential, type DriveCredential } from './drive-credentials'
 import type { DriveFileInfo, DriveFlowResult } from '../../src/drive/types'
 const scope = 'https://www.googleapis.com/auth/drive.file'
+const folderMime = 'application/vnd.google-apps.folder'
+
+function driveFolder(value: unknown) {
+  if (typeof value !== 'string' || value.length > 2048) throw new ApiError(400, 'Google Drive 文件夹链接无效')
+  let url: URL
+  try { url = new URL(value) } catch { throw new ApiError(400, 'Google Drive 文件夹链接无效') }
+  const id = url.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([-_A-Za-z0-9]+)\/?$/)?.[1]
+  const resourceKey = url.searchParams.get('resourcekey') ?? undefined
+  if (url.origin !== 'https://drive.google.com' || url.username || url.password || url.hash || !validDriveId(id) || !validResourceKey(resourceKey)) throw new ApiError(400, 'Google Drive 文件夹链接无效')
+  return { id, resourceKey }
+}
+
+function relativeDriveParts(value: unknown) {
+  if (typeof value !== 'string' || value.length > 2048 || /[\\\u0000-\u001f\u007f-\u009f]/.test(value)) throw new ApiError(400, 'Google Drive 相对路径无效')
+  const parts = value.split('/')
+  if (parts.length > 12 || parts.some(part => !part.trim() || part === '.' || part === '..')) throw new ApiError(400, 'Google Drive 相对路径无效')
+  return parts
+}
 export function parseDriveUrl(value: unknown) {
   if (typeof value !== 'string' || value.length > 2048) throw new ApiError(400, 'Google Drive 链接无效')
   let url: URL
@@ -86,15 +104,35 @@ export class Drive {
       throw error
     }
   }
-  private async metadata(credential: DriveCredential, id: string, resourceKey?: string): Promise<DriveFileInfo | undefined> {
+  private async metadata(credential: DriveCredential, id: string, resourceKey?: string, allowFolder = false): Promise<DriveFileInfo | undefined> {
     const response = await google(`https://www.googleapis.com/drive/v3/files/${id}?fields=id,name,mimeType,trashed,resourceKey&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${credential.access_token}`, ...(resourceKey ? { 'X-Goog-Drive-Resource-Keys': `${id}/${resourceKey}` } : {}) } })
     checkGoogleApiError(response)
     if (response.status === 403 || response.status === 404) return
     const data = response.data
     if (response.status !== 200) throw new ApiError(502, '暂时无法获取 Google Drive 文件信息')
     if (data.trashed === true) return
-    if (data.id !== id || typeof data.name !== 'string' || !data.name.trim() || new TextEncoder().encode(data.name).length > 1024 || /[\u0000-\u001f\u007f-\u009f]/.test(data.name) || typeof data.mimeType !== 'string' || data.mimeType === 'application/vnd.google-apps.folder' || !validResourceKey(data.resourceKey)) throw new ApiError(400, '不支持此 Google Drive 文件或文件夹')
+    if (data.id !== id || typeof data.name !== 'string' || !data.name.trim() || new TextEncoder().encode(data.name).length > 1024 || /[\u0000-\u001f\u007f-\u009f]/.test(data.name) || typeof data.mimeType !== 'string' || (!allowFolder && data.mimeType === folderMime) || !validResourceKey(data.resourceKey)) throw new ApiError(400, '不支持此 Google Drive 文件或文件夹')
     return { id, name: data.name, mime_type: data.mimeType, ...(typeof data.resourceKey === 'string' ? { resource_key: data.resourceKey } : resourceKey ? { resource_key: resourceKey } : {}) }
+  }
+  private async child(credential: DriveCredential, parent: ReturnType<typeof driveFolder>, name: string, folder: boolean) {
+    const escapedName = name.replaceAll("'", "\\'")
+    const query = new URLSearchParams({
+      q: `'${parent.id}' in parents and name = '${escapedName}' and trashed = false and mimeType ${folder ? '=' : '!='} '${folderMime}'`,
+      fields: 'nextPageToken,incompleteSearch,files(id,name,resourceKey)', spaces: 'drive',
+      pageSize: '100', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true',
+    })
+    const response = await google(`https://www.googleapis.com/drive/v3/files?${query}`, {
+      headers: { Authorization: `Bearer ${credential.access_token}`, ...(parent.resourceKey ? { 'X-Goog-Drive-Resource-Keys': `${parent.id}/${parent.resourceKey}` } : {}) },
+    })
+    checkGoogleApiError(response)
+    if (response.status === 403 || response.status === 404) throw new ApiError(404, '无法访问指定的 Drive 文件夹，请检查授权')
+    if (response.status !== 200 || !Array.isArray(response.data.files)) throw new ApiError(502, '暂时无法查找 Google Drive 文件')
+    const matches = response.data.files.filter(file => file?.name === name)
+    if (response.data.incompleteSearch || response.data.nextPageToken || matches.length > 1) throw new ApiError(409, '无法确定唯一的 Drive 路径，请使用文件链接或在选择器中指定文件')
+    const match = matches[0]
+    if (!match) throw new ApiError(404, '未找到已授权的 Drive 文件，请先用选择器授权该文件')
+    if (!validDriveId(match.id) || !validResourceKey(match.resourceKey)) throw new ApiError(502, 'Google Drive 文件信息无效')
+    return { id: match.id, resourceKey: typeof match.resourceKey === 'string' ? match.resourceKey : undefined }
   }
   async route(request: Request, device: string) {
     const path = new URL(request.url).pathname
@@ -111,7 +149,7 @@ export class Drive {
     if (path === '/api/drive/flows' && request.method === 'POST') {
       const generation=this.generation()
       const input = await body(request)
-      if (!['connect', 'pick'].includes(String(input.purpose)) || input.file_id !== undefined && !validDriveId(input.file_id) || !validResourceKey(input.resource_key)) throw new ApiError(400, 'Google Drive 文件选择无效')
+      if (!['connect', 'pick', 'path_access'].includes(String(input.purpose)) || input.file_id !== undefined && (input.purpose !== 'pick' || !validDriveId(input.file_id)) || !validResourceKey(input.resource_key)) throw new ApiError(400, 'Google Drive 文件选择无效')
       const id = crypto.randomUUID(), state = secret(), verifier = secret(), poll = secret(), expires = Date.now() + 600000
       const [stateHash, pollHash, challenge] = await Promise.all([hash(state), hash(poll), crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))])
       this.guard(device, generation)
@@ -119,7 +157,7 @@ export class Drive {
       if(Number(this.sql.exec('SELECT COUNT(*) AS n FROM drive_flows').one().n)>=100)throw new ApiError(429,'待完成的 Google Drive 授权过多，请稍后重试')
       this.sql.exec('INSERT INTO drive_flows(id,device,state,verifier,poll,expires,generation,purpose,requested_id,requested_key) VALUES(?,?,?,?,?,?,?,?,?,?)', id, device, stateHash, verifier, pollHash, expires, generation, String(input.purpose), typeof input.file_id==='string'?input.file_id:null, typeof input.resource_key==='string'?input.resource_key:null)
       const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
-      const params: Record<string, string> = { client_id: this.env.DRIVE_GOOGLE_CLIENT_ID!, redirect_uri: `${new URL(this.env.PUBLIC_ORIGIN!).origin}/api/drive/callback`, response_type: 'code', scope, include_granted_scopes: 'false', access_type: 'offline', prompt: 'consent select_account', state, code_challenge: btoa(String.fromCharCode(...new Uint8Array(challenge))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), code_challenge_method: 'S256', ...(input.purpose === 'pick' ? { trigger_onepick: 'true', allow_multiple: 'true', allow_folder_selection: 'false' } : {}) }
+      const params: Record<string, string> = { client_id: this.env.DRIVE_GOOGLE_CLIENT_ID!, redirect_uri: `${new URL(this.env.PUBLIC_ORIGIN!).origin}/api/drive/callback`, response_type: 'code', scope, include_granted_scopes: 'false', access_type: 'offline', prompt: 'consent select_account', state, code_challenge: btoa(String.fromCharCode(...new Uint8Array(challenge))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), code_challenge_method: 'S256', ...(input.purpose !== 'connect' ? { trigger_onepick: 'true', allow_multiple: 'true', allow_folder_selection: String(input.purpose === 'path_access') } : {}) }
       if (typeof input.file_id === 'string') params.file_ids = input.file_id
       url.search = new URLSearchParams(params).toString()
       return json({ flow_id: id, poll_secret: poll, authorization_url: url.href, expires_at: new Date(expires).toISOString() })
@@ -135,6 +173,20 @@ export class Drive {
       if (!row.result) return json({ state: 'pending' })
       this.sql.exec('DELETE FROM drive_flows WHERE id=?', poll[1])
       return json(JSON.parse(String(row.result)))
+    }
+    if (path === '/api/drive/files/resolve-path' && request.method === 'POST') {
+      const input = await body(request)
+      let current = driveFolder(input.folder_url)
+      const parts = relativeDriveParts(input.relative_path)
+      const generation = this.generation(), credential = await this.credential(device, generation)
+      for (const [index, name] of parts.entries()) {
+        current = await this.child(credential, current, name, index < parts.length - 1)
+        this.guard(device, generation)
+      }
+      const file = await this.metadata(credential, current.id, current.resourceKey)
+      this.guard(device, generation)
+      if (!file || file.name !== parts.at(-1)) throw new ApiError(404, 'Drive 文件已移动或无法访问，请重试')
+      return json({ file })
     }
     if (['/api/drive/files/resolve', '/api/drive/files/refresh'].includes(path) && request.method === 'POST') {
       const input = await body(request), resolve = path.endsWith('/resolve'), selection = resolve ? parseDriveUrl(input.url) : { file_id: input.drive_id, resource_key: input.resource_key }
@@ -178,12 +230,18 @@ export class Drive {
       const refresh = typeof token.refresh_token === 'string' ? token.refresh_token : previous?.refresh_token
       if (!refresh) throw new ApiError(409, 'Google Drive 授权已失效，请重新连接')
       const credential: DriveCredential = { access_token: String(token.access_token), refresh_token: refresh, expires_at: Date.now() + Math.min(Number(token.expires_in) || 3600, 3600) * 1000, subject: user.permissionId, name, ...(email ? { email } : {}) }
-      const ids = row.purpose==='pick' ? (url.searchParams.get('picked_file_ids') || '').split(',').filter(Boolean) : []
-      if (row.purpose === 'pick' && ids.length === 0) throw new ApiError(400, '未选择 Google Drive 文件')
+      const ids = row.purpose !== 'connect' ? (url.searchParams.get('picked_file_ids') || '').split(',').filter(Boolean) : []
+      if (row.purpose !== 'connect' && ids.length === 0) throw new ApiError(400, '未选择 Google Drive 文件或文件夹')
       if(row.requested_id && (ids.length!==1 || ids[0]!==row.requested_id))throw new ApiError(400,'所选文件与粘贴的 Google Drive 链接不一致，请重试')
       if (ids.length > 100 || ids.some(id => !validDriveId(id))) throw new ApiError(400, 'Google Drive 文件选择无效')
       const files: DriveFileInfo[] = []
-      for (const id of [...new Set(ids)]) { const file = await this.metadata(credential, id, row.requested_id===id ? row.requested_key??undefined : undefined); this.guard(row.device, row.generation, row.expires); if (file) files.push(file) }
+      const pathAccess = row.purpose === 'path_access'
+      for (const id of [...new Set(ids)]) {
+        const file = await this.metadata(credential, id, row.requested_id===id ? row.requested_key??undefined : undefined, pathAccess)
+        this.guard(row.device, row.generation, row.expires)
+        if (pathAccess && !file) throw new ApiError(400, '有选中的文件或文件夹尚未授权')
+        if (file && !pathAccess) files.push(file)
+      }
       await this.locked(async () => {
         this.guard(row.device, row.generation, row.expires)
         const latest = await readDriveCredential(this.env)

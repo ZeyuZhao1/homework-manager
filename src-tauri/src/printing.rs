@@ -11,8 +11,8 @@ fn document_path(conn: &Connection, file_id: &str) -> Result<PathBuf, String> {
     let path: String = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [file_id], |row| row.get(0))
         .map_err(|_| "文件记录不存在".to_string())?;
     if path.starts_with("gdrive:") { return Err("Drive 关联仅保存链接，请在 Google Drive 中打开文件后打印".into()); }
-    if path.starts_with("cloud://") { return Err("请先下载云端附件到本机，再使用系统打印".into()); }
     let path = crate::course_paths::resolve(conn, &path)?;
+    if path.starts_with("cloud://") { return Err("请先下载云端附件到本机，再使用系统打印".into()); }
     let path = PathBuf::from(path).canonicalize().map_err(|e| format!("无法读取打印文件：{e}"))?;
     if !path.is_file() { return Err("打印路径不是文件".into()); }
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -60,7 +60,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("homework-print-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE file_assets(id TEXT PRIMARY KEY, path TEXT);").unwrap();
+        conn.execute_batch("CREATE TABLE file_assets(id TEXT PRIMARY KEY, path TEXT);
+            CREATE TABLE sync_files(id TEXT PRIMARY KEY,drive_id TEXT,course_path TEXT,drive_path TEXT);").unwrap();
         assert!(document_path(&conn, "unknown").is_err());
         for (id, path, message) in [("drive", "gdrive:abcdefghij_123", "仅保存链接"), ("cloud", "cloud://example-file", "先下载")] {
             conn.execute("INSERT INTO file_assets VALUES(?1,?2)", rusqlite::params![id,path]).unwrap();
@@ -78,6 +79,9 @@ mod tests {
         conn.execute("INSERT INTO courses VALUES('c',?1)", [root.to_str().unwrap()]).unwrap();
         conn.execute("INSERT INTO file_assets VALUES('relative',?1)", ["course://c/作业 ' #.PDF"]).unwrap();
         assert_eq!(read_document(&document_path(&conn,"relative").unwrap()).unwrap(),b"%PDF-1.7");
+        conn.execute_batch("INSERT INTO file_assets VALUES('alias','cloud://alias');").unwrap();
+        conn.execute("INSERT INTO sync_files(id,course_path) VALUES('alias',?1)", ["course://c/作业 ' #.PDF"]).unwrap();
+        assert_eq!(document_path(&conn, "alias").unwrap(), path);
         for id in ["office", "missing", "directory"] { assert!(document_path(&conn, id).is_err()); }
         File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
         assert!(read_document(&path).unwrap_err().contains("50 MiB"));

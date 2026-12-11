@@ -210,7 +210,7 @@ export default {
   async fetch(request:Request,env:Env):Promise<Response>{
     const url=new URL(request.url)
     if(url.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(url.hostname))return json({error:'HTTPS required'},400)
-    if(url.pathname==='/api/health'&&request.method==='GET')return json({protocol:1,service:'homework-personal-sync',capabilities:{course_paths:true,semester_archive:true,ai_provider_fallback:true,ai_desktop_proxy:true,snapshot_delta:true,sync_watch:true,assignment_trash:true,shared_checkpoint:true}})
+    if(url.pathname==='/api/health'&&request.method==='GET')return json({protocol:1,service:'homework-personal-sync',capabilities:{course_paths:true,drive_paths:true,semester_archive:true,ai_provider_fallback:true,ai_desktop_proxy:true,snapshot_delta:true,sync_watch:true,assignment_trash:true,shared_checkpoint:true}})
     if(url.pathname==='/api'||url.pathname.startsWith('/api/'))return env.SPACE.getByName(env.SPACE_NAME??'personal').fetch(request)
     const asset = await appearanceAsset(request,env.ASSETS)
     const response = new Response(asset.body, asset)

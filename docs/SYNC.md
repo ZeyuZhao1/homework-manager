@@ -72,6 +72,8 @@ GitHub 和 Google 恢复入口均受私有部署配置控制。请在仍有授�
 
 设备列表中的最近访问时间最多每 5 分钟记录一次，设备授权和撤销仍在每次请求时校验。
 
+服务以 `capabilities.drive_paths` 声明支持 Drive 桌面文件位置。桌面端只发 `drive_path: "drive://<相对路径>"`，每台设备单独设置对应的同步文件夹，绝对路径留在本机。旧服务仍可同步其他元数据，升级后桌面端会补传相对位置。
+
 ## 自行部署
 
 请按[使用自己的 Cloudflare 部署同步服务](../deploy/cloudflare/README.md)完成账户准备、私有配置、构建部署、Secrets、首台设备初始化和 OAuth 注册。可复制模板位于 `deploy/cloudflare/`，服务源码与本地模拟位于 `cloud/`。
@@ -108,6 +110,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 5. 点击文件会在 Google Drive 打开。各设备浏览器仍需登录有权限的 Google 账号；作业簿共用授权不会自动登录外部 Google 页面。
 
 Google Drive 授权与应用 Google 身份登录相互独立，一个 Drive 账号由所有已授权设备共享。断开账号保留已有链接；换账号前需显式断开。Google 的逐文件 `drive.file` 权限本身包含编辑能力，但本应用仅调用读取账户/文件信息接口。
+
+- **本机同步文件夹**适合已用 Google Drive 桌面版镜像或串流的普通文件。在每台设备上选择逻辑上相同的 Drive 目录，使用系统文件选择器添加文件。文件内容由 Google Drive 桌面版管理。
+- **云端相对路径查找**使用 Drive 文件夹链接和以 `/` 分隔的路径。应用只查询逐文件授权范围内的元数据，可用「授权文件和文件夹」选择目标文件和中间目录。遇到可见的同名候选时，请贴文件链接或用选择器直接选择。关联保存稳定的 Drive 文件 ID，文件改名或在 Drive 内移动后仍可通过原链接访问。
 
 ### 私有 Google 配置
 

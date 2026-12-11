@@ -109,6 +109,7 @@ pub async fn drive_request(
         }
         "disconnect" => (Method::DELETE, "/api/drive/connection".into(), None),
         "resolve" => (Method::POST, "/api/drive/files/resolve".into(), Some(body)),
+        "resolve_path" => (Method::POST, "/api/drive/files/resolve-path".into(), Some(body)),
         "refresh" => (Method::POST, "/api/drive/files/refresh".into(), Some(body)),
         _ => return Err("不支持的 Drive 操作".into()),
     };

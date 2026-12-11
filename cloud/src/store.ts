@@ -12,7 +12,7 @@ export interface EntityStore {
 const fields: Record<EntityType, string[]> = {
   semester: ['name','archived'], course: ['semester_id','name','code'],
   assignment: ['course_id','title','description','due_at','status','submission_label','submission_url','submission_notes','source_name','source_text','created_at','updated_at','custom_fields','trashed_at'],
-  file: ['name','mime','size','cloud_version','drive_id','drive_resource_key','drive_unavailable','course_path'], link: ['assignment_id','file_id','role','page','chapter','problem','note'],
+  file: ['name','mime','size','cloud_version','drive_id','drive_resource_key','drive_unavailable','course_path','drive_path'], link: ['assignment_id','file_id','role','page','chapter','problem','note'],
   common_file: ['course_id','file_id','kind','label'], module_file_link: ['module_id','owner_type','owner_id','owner_label','file_id','role','note','created_at'],
   setting: ['value'], module_state: ['enabled'], provider: ['name','kind','base_url','model'], ai_setting: ['value'],
   recurring_series: ['course_id','name','title_template','description','submission_label','submission_url','submission_notes','rule_json','due_rule_json','max_occurrences','end_at','status','created_at','updated_at','timezone'],
@@ -174,6 +174,9 @@ export class SqlEntityStore implements EntityStore {
     if (!data || Array.isArray(data) || typeof data!=='object' || Object.keys(data).some(key=>!fields[type].includes(key))) throw new ApiError(400,'Unsupported field')
     if (previous?.data===null) return false // Explicit tombstones never resurrect through stale edits.
     const merged={...previous?.data,...data}
+    const clearsDrivePath = type === 'file' && merged.drive_path != null
+      && typeof data.course_path === 'string' && !Object.hasOwn(data, 'drive_path')
+    if (clearsDrivePath) merged.drive_path = null
     if (type==='semester' && 'archived' in data && data.archived!==0 && data.archived!==1) throw new ApiError(400,'Invalid archive state')
     if (type==='setting' && !['theme','naming_template'].includes(id)) throw new ApiError(400,'Private setting')
     if (type==='ai_setting' && !['assignment_provider_id','material_provider_id','assignment_fallback_provider_ids'].includes(id)) throw new ApiError(400,'Private AI setting')
@@ -220,7 +223,7 @@ export class SqlEntityStore implements EntityStore {
       if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/.test(value))throw new ApiError(400,'Invalid date')
       const date=new Date(`${value.length===16?value+':00':value}Z`);if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,value.length)!==value)throw new ApiError(400,'Invalid calendar date')
     }
-    const nullable=['due_at','scheduled_at','end_at','max_occurrences','assignment_id','cloud_version','size','drive_id','drive_resource_key','course_path','trashed_at']
+    const nullable=['due_at','scheduled_at','end_at','max_occurrences','assignment_id','cloud_version','size','drive_id','drive_resource_key','course_path','drive_path','trashed_at']
     for(const [key,value]of Object.entries(merged))if(value===null&&!nullable.includes(key))throw new ApiError(400,'Invalid null field')
     for(const key of ['size','max_occurrences','sequence_no','overridden'])if(merged[key]!=null&&(!Number.isSafeInteger(merged[key])||Number(merged[key])<0))throw new ApiError(400,'Invalid number')
     if(merged.overridden!==undefined&&![0,1].includes(Number(merged.overridden)))throw new ApiError(400,'Invalid override state')
@@ -231,6 +234,12 @@ export class SqlEntityStore implements EntityStore {
     if(type==='recurring_occurrence'&&this.sql.exec("SELECT id FROM entities WHERE type='recurring_occurrence' AND id<>? AND data IS NOT NULL AND ((json_extract(data,'$.series_id')=? AND json_extract(data,'$.sequence_no')=?) OR (? IS NOT NULL AND json_extract(data,'$.assignment_id')=?)) LIMIT 1",id,String(merged.series_id??''),Number(merged.sequence_no??0),typeof merged.assignment_id==='string'?merged.assignment_id:null,typeof merged.assignment_id==='string'?merged.assignment_id:null).toArray().length>0)throw new ApiError(400,'Duplicate recurrence occurrence')
     if(type==='recurring_occurrence' && (!Number.isSafeInteger(merged.sequence_no)||Number(merged.sequence_no)<1||!['planned','blocked','generated','skipped','cancelled'].includes(String(merged.state))))throw new ApiError(400,'Invalid occurrence')
     if(type==='file'){
+      if(merged.drive_path!=null){
+        const reference=merged.drive_path
+        if(typeof reference!=='string'||reference.length>4096||/[\u0000-\u001f\u007f-\u009f]/.test(reference)||!reference.startsWith('drive://')||merged.course_path!=null||merged.drive_id)throw new ApiError(400,'Invalid Drive relative reference')
+        const parts=reference.slice('drive://'.length).split('/')
+        if(parts.some(part=>!part||part==='.'||part==='..'||part.includes('\\')))throw new ApiError(400,'Invalid Drive relative reference')
+      }
       if(merged.course_path!=null){
         const reference=merged.course_path
         if(typeof reference!=='string'||reference.length>4096||/[\u0000-\u001f\u007f-\u009f]/.test(reference)||!reference.startsWith('course://'))throw new ApiError(400,'Invalid course reference')
@@ -255,7 +264,7 @@ export class SqlEntityStore implements EntityStore {
     if (type==='calendar' && merged.semester_id!==id) throw new ApiError(400,'Invalid calendar ID')
     if (type==='common_file' && id!==`${merged.course_id}:${merged.file_id}`) throw new ApiError(400,'Invalid association ID')
     if (type==='module_file_link') { if (merged.owner_type!=='recurring_series' || !this.hasLive('recurring_series',String(merged.owner_id))) throw new ApiError(400,'Missing module owner') }
-    if (previous?.data && Object.entries(data).every(([key,value]) => {
+    if (previous?.data && !clearsDrivePath && Object.entries(data).every(([key,value]) => {
       const prior = previous.data![key]
       return prior === value || key === 'custom_fields' && JSON.stringify(prior) === JSON.stringify(value)
     })) return false

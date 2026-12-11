@@ -549,6 +549,7 @@ mod tests {
         fs::write(temp("two/report.pdf"), "other").unwrap();
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("
+            CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE courses(id TEXT PRIMARY KEY,name TEXT,folder_path TEXT);
             CREATE TABLE file_assets(id TEXT PRIMARY KEY,path TEXT UNIQUE);
             CREATE TABLE assignments(id TEXT PRIMARY KEY,title TEXT);

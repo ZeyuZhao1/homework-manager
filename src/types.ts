@@ -35,7 +35,7 @@ export interface RenameEvent { id: string; file_id: string; old_path: string; ne
 export interface FileHistoryPage { items: FileHistoryEvent[]; next_before: string | null }
 export interface FileHistoryEvent { id: string; file_id: string; link_id: string; assignment_id: string; assignment_title: string; event_type: 'tracking_started' | 'content_changed' | 'linked' | 'link_updated' | 'unlinked' | 'common_added' | 'common_updated' | 'common_removed' | 'module_linked' | 'module_unlinked' | 'relocated' | 'renamed' | 'rename_undone' | 'metadata_refreshed'; path: string; details: string; file_size: number | null; modified_at_ms: number | null; occurred_at: string }
 export interface ModuleFileLink { id: string; module_id: string; owner_type: string; owner_id: string; owner_label: string; file_id: string; role: string; note: string }
-export interface Settings { theme: Theme; naming_template: string }
+export interface Settings { theme: Theme; naming_template: string; drive_desktop_root?: string }
 export interface Snapshot { semesters: Semester[]; courses: Course[]; assignments: Assignment[]; files: FileAsset[]; links: FileLink[]; module_file_links: ModuleFileLink[]; common_files: CommonFile[]; renames: RenameEvent[]; file_history: FileHistoryEvent[]; settings: Settings; recent_values: Record<string, string[]> }
 export interface TrashedAssignment { id: string; title: string; course_id: string; trashed_at: string }
 export interface AssignmentSaveResult { id: string; assignment?: Assignment | null; recent_values?: Snapshot['recent_values'] | null }

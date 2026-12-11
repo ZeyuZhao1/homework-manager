@@ -669,7 +669,6 @@ function App() {
     else if (action === 'set-theme' && (value === 'system' || value === 'light' || value === 'dark')) setTheme(value)
   })
 
-  const nativeCompactDetail = nativeChrome && narrowWorkspace && !!detailContent
   const drawerAssignment = snapshot?.assignments.find(item => item.id === fileDrawer?.assignmentId)
   const drawerValid = !!drawerAssignment && courseById.has(drawerAssignment.course_id) &&
     (!fileDrawer?.editing || !!snapshot?.links.some(link => link.id === fileDrawer.editing?.id))

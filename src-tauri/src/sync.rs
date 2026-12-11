@@ -240,7 +240,7 @@ const SPECS: &[Spec] = &[
         kind: "file",
         table: "sync_files",
         key: "id",
-        columns: &["name", "mime", "size", "cloud_version", "drive_id", "drive_resource_key", "drive_unavailable", "course_path"],
+        columns: &["name", "mime", "size", "cloud_version", "drive_id", "drive_resource_key", "drive_unavailable", "course_path", "drive_path"],
         filter: "1",
     },
     Spec {
@@ -498,7 +498,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         let columns = { let mut stmt = conn.prepare("PRAGMA table_info(sync_files)").map_err(sql_error)?;
             let rows = stmt.query_map([], |r| r.get::<_,String>(1)).map_err(sql_error)?;
             rows.collect::<Result<Vec<_>,_>>().map_err(sql_error)? };
-        for (column, definition) in [("drive_id", "TEXT"), ("drive_resource_key", "TEXT"), ("drive_unavailable", "INTEGER NOT NULL DEFAULT 0"), ("course_path", "TEXT")] {
+        for (column, definition) in [("drive_id", "TEXT"), ("drive_resource_key", "TEXT"), ("drive_unavailable", "INTEGER NOT NULL DEFAULT 0"), ("course_path", "TEXT"), ("drive_path", "TEXT")] {
             if !columns.iter().any(|c| c == column) { conn.execute_batch(&format!("ALTER TABLE sync_files ADD COLUMN {column} {definition}")).map_err(sql_error)?; }
         }
         let needs_archive_column = conn.query_row(
@@ -589,7 +589,21 @@ fn install_triggers(conn: &Connection) -> Result<(), String> {
             }
             conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_recurring_occurrence_update_intent; CREATE TRIGGER sync_recurring_occurrence_update_intent AFTER UPDATE OF state,assignment_id,overridden ON recurring_occurrences WHEN {guard} AND (NEW.state IS NOT OLD.state OR NEW.assignment_id IS NOT OLD.assignment_id OR NEW.overridden IS NOT OLD.overridden) BEGIN {} END;",queue_sql(spec.kind,"NEW.id","json_object('state',NEW.state,'assignment_id',NEW.assignment_id,'overridden',NEW.overridden)"))).map_err(sql_error)?;
         }
+        if spec.kind == "file" {
+            conn.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS sync_file_update_course_path;
+                 DROP TRIGGER IF EXISTS sync_file_update_drive_path;
+                 DROP TRIGGER IF EXISTS sync_file_update_location;
+                 CREATE TRIGGER sync_file_update_location AFTER UPDATE OF course_path,drive_path ON sync_files
+                 WHEN {guard} AND (NEW.course_path IS NOT OLD.course_path OR NEW.drive_path IS NOT OLD.drive_path)
+                 BEGIN {} END;",
+                queue_sql("file", "NEW.id", "json_object('course_path',NEW.course_path,'drive_path',NEW.drive_path)")
+            )).map_err(sql_error)?;
+        }
         for col in spec.columns {
+            if spec.kind == "file" && matches!(*col, "course_path" | "drive_path") {
+                continue;
+            }
             if spec.kind == "recurring_occurrence"
                 && matches!(*col, "state" | "assignment_id" | "overridden")
             {
@@ -616,7 +630,7 @@ fn install_triggers(conn: &Connection) -> Result<(), String> {
             } else {
                 "update"
             };
-            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_file_identity_{suffix}; CREATE TRIGGER sync_file_identity_{suffix} AFTER {event} ON file_assets WHEN (SELECT enabled=1 AND replaying=0 FROM sync_runtime WHERE id=1) AND NEW.path NOT LIKE 'cloud://%' AND NEW.path NOT LIKE 'gdrive:%' BEGIN INSERT INTO sync_files(id,name,course_path) VALUES(NEW.id,(WITH RECURSIVE parts(s) AS (SELECT replace(NEW.path,char(92),'/') UNION ALL SELECT substr(s,instr(s,'/')+1) FROM parts WHERE instr(s,'/')>0) SELECT CASE WHEN NEW.path LIKE 'course://%' THEN replace(replace(s,'%5C',char(92)),'%25','%') ELSE s END FROM parts WHERE instr(s,'/')=0),CASE WHEN NEW.path LIKE 'course://%' THEN NEW.path END) ON CONFLICT(id) DO UPDATE SET name=excluded.name,course_path=excluded.course_path; END;")).map_err(sql_error)?;
+            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_file_identity_{suffix}; CREATE TRIGGER sync_file_identity_{suffix} AFTER {event} ON file_assets WHEN (SELECT enabled=1 AND replaying=0 FROM sync_runtime WHERE id=1) AND NEW.path NOT LIKE 'cloud://%' AND NEW.path NOT LIKE 'gdrive:%' BEGIN INSERT INTO sync_files(id,name,course_path,drive_path) VALUES(NEW.id,(WITH RECURSIVE parts(s) AS (SELECT replace(NEW.path,char(92),'/') UNION ALL SELECT substr(s,instr(s,'/')+1) FROM parts WHERE instr(s,'/')>0) SELECT CASE WHEN NEW.path LIKE 'course://%' OR NEW.path LIKE 'drive://%' THEN replace(replace(s,'%5C',char(92)),'%25','%') ELSE s END FROM parts WHERE instr(s,'/')=0),CASE WHEN NEW.path LIKE 'course://%' THEN NEW.path END,CASE WHEN NEW.path LIKE 'drive://%' THEN NEW.path END) ON CONFLICT(id) DO UPDATE SET name=excluded.name,course_path=excluded.course_path,drive_path=excluded.drive_path; END;")).map_err(sql_error)?;
         }
     }
     if exists(conn, "file_history")? {
@@ -874,7 +888,7 @@ fn runtime_status(state: &AppState) -> Result<RuntimeStatus, String> {
         }).is_none_or(|entry| {
             let capabilities = entry.capabilities;
             entry.checked_at.elapsed() >= CAPABILITIES_TTL
-                && !(capabilities.course_paths && capabilities.ai_routing
+                && !(capabilities.course_paths && capabilities.drive_paths && capabilities.ai_routing
                     && capabilities.semester_archive && capabilities.assignment_trash)
         })
     });
@@ -1015,7 +1029,10 @@ pub async fn sync_bootstrap(
 fn seed_files(conn: &Connection) -> Result<(), String> {
     let rows = {
         let mut stmt = conn
-            .prepare("SELECT id,path FROM file_assets")
+            .prepare("SELECT f.id,f.path FROM file_assets f LEFT JOIN sync_files s ON s.id=f.id
+                      WHERE s.id IS NULL OR (f.path NOT LIKE 'cloud://%' AND f.path NOT LIKE 'gdrive:%'
+                        AND (s.course_path IS NOT CASE WHEN f.path LIKE 'course://%' THEN f.path END
+                          OR s.drive_path IS NOT CASE WHEN f.path LIKE 'drive://%' THEN f.path END))")
             .map_err(sql_error)?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -1023,19 +1040,20 @@ fn seed_files(conn: &Connection) -> Result<(), String> {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?
     };
     for (id, path) in rows {
-        let display_path = if path.starts_with("course://") { path.replace("%5C", "\\").replace("%25", "%") } else { path.clone() };
-        let name = Path::new(&display_path)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "附件".into());
+        let course = path.starts_with("course://").then_some(path.as_str());
+        let drive = path.starts_with("drive://").then_some(path.as_str());
+        let name = if course.is_some() || drive.is_some() {
+            path.rsplit('/').next().unwrap_or("附件").replace("%5C", "\\").replace("%25", "%")
+        } else {
+            Path::new(&path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "附件".into())
+        };
         conn.execute(
-            "INSERT OR IGNORE INTO sync_files(id,name) VALUES(?1,?2)",
-            params![id, name],
+            "INSERT OR IGNORE INTO sync_files(id,name,course_path,drive_path) VALUES(?1,?2,?3,?4)",
+            params![id, name, course, drive],
         )
         .map_err(sql_error)?;
         if !path.starts_with("cloud://") && !path.starts_with("gdrive:") {
-            let reference = path.starts_with("course://").then_some(path.as_str());
-            conn.execute("UPDATE sync_files SET course_path=?2,name=?3 WHERE id=?1 AND (course_path IS NOT ?2 OR name IS NOT ?3)", params![id,reference,name]).map_err(sql_error)?;
+            conn.execute("UPDATE sync_files SET course_path=?2,name=?3,drive_path=?4 WHERE id=?1 AND (course_path IS NOT ?2 OR name IS NOT ?3 OR drive_path IS NOT ?4)", params![id,course,name,drive]).map_err(sql_error)?;
         }
     }
     Ok(())
@@ -1368,13 +1386,23 @@ fn apply_entity(
         return Err("同步实体格式无效".into());
     }
     if kind == "file" {
-        if let Some(reference) = payload.get("course_path").filter(|v| !v.is_null()) {
-            let reference = reference.as_str().ok_or("课程相对引用无效")?;
-            crate::course_paths::validate_reference(reference)?;
-            if payload.get("drive_id").is_some_and(|v| !v.is_null()) { return Err("Drive 引用不能包含课程本机路径".into()); }
+        let course_path = payload.get("course_path").filter(|value| !value.is_null());
+        let drive_path = payload.get("drive_path").filter(|value| !value.is_null());
+        if course_path.is_some() && drive_path.is_some() {
+            return Err("附件不能同时包含两个相对位置".into());
         }
+        let reference = if let Some(value) = course_path {
+            let value = value.as_str().ok_or("课程相对引用无效")?;
+            crate::course_paths::validate_reference(value)?;
+            Some(value)
+        } else if let Some(value) = drive_path {
+            let value = value.as_str().ok_or("Drive 相对引用无效")?;
+            crate::course_paths::validate_drive_reference(value)?;
+            Some(value)
+        } else { None };
         let drive = payload.get("drive_id").and_then(Value::as_str);
         if let Some(drive) = drive {
+            if reference.is_some() { return Err("Drive 云端链接不能包含本机相对路径".into()); }
             crate::drive::validate_id(drive)?;
             if id != format!("gdrive-{drive}") { return Err("Drive 文件标识不一致".into()); }
         }
@@ -1384,12 +1412,16 @@ fn apply_entity(
         }
         conn.execute(
             "INSERT OR IGNORE INTO file_assets(id,path) VALUES(?1,?2)",
-            params![id, drive.map(|d| format!("gdrive:{d}")).unwrap_or_else(|| payload.get("course_path").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("cloud://{id}")))],
+            params![id, drive.map(|d| format!("gdrive:{d}")).unwrap_or_else(|| format!("cloud://{id}"))],
         )
         .map_err(sql_error)?;
-        if let Some(reference) = payload.get("course_path").and_then(Value::as_str) {
-            if existing.as_deref().is_some_and(|p| p.starts_with("course://") || p.starts_with("cloud://")) {
-                conn.execute("UPDATE file_assets SET path=?2 WHERE id=?1", params![id,reference]).map_err(sql_error)?;
+        if let Some(reference) = reference {
+            if existing.as_deref().is_none_or(|p| p.starts_with("course://") || p.starts_with("drive://") || p.starts_with("cloud://")) {
+                conn.execute(
+                    "UPDATE file_assets SET path=?2 WHERE id=?1 AND path IS NOT ?2
+                     AND NOT EXISTS(SELECT 1 FROM file_assets WHERE path=?2)",
+                    params![id,reference],
+                ).map_err(sql_error)?;
             }
         }
     }
@@ -1622,6 +1654,7 @@ fn replay_active(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct SyncCapabilities {
     course_paths: bool,
+    drive_paths: bool,
     ai_routing: bool,
     semester_archive: bool,
     assignment_trash: bool,
@@ -1638,6 +1671,7 @@ impl SyncCapabilities {
         let supported = |path| health.pointer(path).and_then(Value::as_bool) == Some(true);
         Some(Self {
             course_paths: supported("/capabilities/course_paths"),
+            drive_paths: supported("/capabilities/drive_paths"),
             ai_routing: supported("/capabilities/ai_provider_fallback"),
             semester_archive: supported("/capabilities/semester_archive"),
             assignment_trash: supported("/capabilities/assignment_trash"),
@@ -1686,17 +1720,17 @@ async fn sync_capabilities(
     capabilities
 }
 
-fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
-    if course_paths {
+fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool, drive_paths: bool) {
+    if course_paths && drive_paths {
         return;
     }
     for operation in operations {
         operation.changes.retain_mut(|change| {
             if change.entity_type == "file" {
                 if let Some(fields) = change.data.as_mut().and_then(Value::as_object_mut) {
-                    if fields.remove("course_path").is_some() && fields.is_empty() {
-                        return false;
-                    }
+                    if !course_paths { fields.remove("course_path"); }
+                    if !drive_paths { fields.remove("drive_path"); }
+                    return !fields.is_empty();
                 }
             }
             true
@@ -1742,22 +1776,26 @@ fn queue_deferred_assignment_trash(conn: &Connection) -> Result<(), String> {
     ).map_err(sql_error)
 }
 
-fn queue_deferred_course_paths(conn: &Connection) -> Result<(), String> {
+fn queue_deferred_paths(conn: &Connection, course_paths: bool, drive_paths: bool) -> Result<(), String> {
     // A legacy server acknowledges the rest of a file operation. Once support
     // is advertised, recover the portable reference from local file metadata.
     conn.execute(
         "INSERT INTO sync_outbox(entity_type,entity_id,data)
-         SELECT 'file', f.id, json_object('course_path',f.course_path)
+         SELECT 'file', f.id, json_object('course_path',f.course_path,'drive_path',f.drive_path)
          FROM sync_files f
          JOIN sync_shadow s ON s.entity_type='file' AND s.entity_id=f.id
          WHERE s.data IS NOT NULL AND f.drive_id IS NULL
-           AND f.course_path IS NOT json_extract(s.data,'$.course_path')
+           AND (f.course_path IS NOT NULL OR f.drive_path IS NOT NULL
+             OR EXISTS(SELECT 1 FROM file_assets a WHERE a.id=f.id AND a.path NOT LIKE 'cloud://%'))
+           AND ((?1 AND f.course_path IS NOT json_extract(s.data,'$.course_path'))
+             OR (?2 AND f.drive_path IS NOT json_extract(s.data,'$.drive_path')))
            AND NOT EXISTS (
              SELECT 1 FROM sync_outbox o WHERE o.entity_type='file' AND o.entity_id=f.id
-             AND (o.data IS NULL OR json_type(o.data,'$.course_path') IS NOT NULL)
+             AND (o.data IS NULL OR json_type(o.data,'$.course_path') IS NOT NULL
+               OR json_type(o.data,'$.drive_path') IS NOT NULL)
            )
          ORDER BY f.id",
-        [],
+        params![course_paths,drive_paths],
     )
     .map_err(sql_error)?;
     Ok(())
@@ -1943,6 +1981,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
     let token = secret(&config.device_id)?;
     let SyncCapabilities {
         course_paths,
+        drive_paths,
         ai_routing,
         semester_archive,
         assignment_trash,
@@ -1959,9 +1998,11 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
         let (cursor, operations, baseline_pending, blocked) = {
             let mut conn = state.db.lock().map_err(|_| "数据库繁忙")?;
             let tx = conn.transaction().map_err(sql_error)?;
-            seed_files(&tx)?;
-            if course_paths && round == 0 {
-                queue_deferred_course_paths(&tx)?;
+            if round == 0 {
+                seed_files(&tx)?;
+                if course_paths || drive_paths {
+                    queue_deferred_paths(&tx, course_paths, drive_paths)?;
+                }
             }
             if semester_archive && round == 0 { queue_deferred_semester_archives(&tx)?; }
             if assignment_trash && round == 0 { queue_deferred_assignment_trash(&tx)?; }
@@ -1973,7 +2014,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
                 )
                 .map_err(sql_error)?;
             let mut operations = pending_for_wire(&tx, 100, ai_routing)?;
-            prepare_wire_operations(&mut operations, course_paths);
+            prepare_wire_operations(&mut operations, course_paths, drive_paths);
             if !semester_archive { prepare_optional_field_operations(&mut operations, "semester", "archived"); }
             if !assignment_trash { prepare_optional_field_operations(&mut operations, "assignment", "trashed_at"); }
             let mut blocked = None;
@@ -2374,7 +2415,7 @@ pub async fn sync_download_file(
             .map_err(sql_error)?;
         tx.execute(
             "UPDATE file_assets SET path=?2 WHERE id=?1",
-            params![file_id, crate::files::normal_path(&p)],
+            params![file_id, crate::course_paths::stored(&tx, &crate::files::normal_path(&p))?],
         )
         .map_err(sql_error)?;
         crate::files::record_file_history(
@@ -2489,11 +2530,12 @@ mod tests {
             let health = || async {
                 Ok(json!({
                     "service":"homework-personal-sync","protocol":1,
-                    "capabilities":{"course_paths":true,"ai_provider_fallback":true,"semester_archive":true,"assignment_trash":true,"shared_checkpoint":true}
+                    "capabilities":{"course_paths":true,"drive_paths":true,"ai_provider_fallback":true,"semester_archive":true,"assignment_trash":true,"shared_checkpoint":true}
                 }))
             };
             let expected = SyncCapabilities {
                 course_paths: true,
+                drive_paths: true,
                 ai_routing: true,
                 semester_archive: true,
                 assignment_trash: true,
@@ -2744,7 +2786,7 @@ mod tests {
         assert!(SyncCapabilities::from_health(&json!({
             "service":"homework-personal-sync","protocol":1,"capabilities":{"course_paths":true}
         })).unwrap().course_paths);
-        prepare_wire_operations(&mut legacy, false);
+        prepare_wire_operations(&mut legacy, false, false);
         assert_eq!(legacy[0].operation_id, queued[0].operation_id);
         let file = legacy[0].changes[0].data.clone().unwrap();
         assert!(file.get("course_path").is_none());
@@ -2760,17 +2802,82 @@ mod tests {
         }], ack)).unwrap();
         assert!(pending(&conn, 100).unwrap().is_empty());
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='portable'", [], |r| r.get::<_,String>(0)).unwrap(), reference);
-        queue_deferred_course_paths(&conn).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn, true, false).unwrap();
+        queue_deferred_paths(&conn, true, false).unwrap();
         let mut upgraded = pending(&conn, 100).unwrap();
         assert_eq!(upgraded.len(), 1);
-        prepare_wire_operations(&mut upgraded, true);
+        prepare_wire_operations(&mut upgraded, true, false);
         assert_eq!(upgraded[0].changes[0].data, Some(json!({"course_path":reference})));
         replay(&mut conn, &response(vec![Entity {
             entity_type: "file".into(), entity_id: "portable".into(), data: Some(json!({"course_path":reference})), seq: 2,
         }], vec![upgraded.remove(0).operation_id])).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn, true, false).unwrap();
         assert!(pending(&conn, 100).unwrap().is_empty());
+
+        // A second ID refers to the file owned by the first ID. The old server
+        // acknowledged metadata, so the shared reference must be backfilled.
+        replay(&mut conn, &response(vec![Entity {
+            entity_type: "file".into(), entity_id: "shared".into(), data: Some(json!({"name":"Notes.pdf"})), seq: 3,
+        }], vec![])).unwrap();
+        conn.execute("UPDATE sync_runtime SET enabled=0 WHERE id=1", []).unwrap();
+        conn.execute("UPDATE sync_files SET course_path=?1 WHERE id='shared'", [reference]).unwrap();
+        enable(&conn);
+        queue_deferred_paths(&conn, true, false).unwrap();
+        let queued = pending(&conn, 100).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].changes[0].entity_id, "shared");
+        assert_eq!(queued[0].changes[0].data.as_ref().unwrap()["course_path"], reference);
+        replay(&mut conn, &response(vec![Entity {
+            entity_type:"file".into(), entity_id:"shared".into(), data:Some(json!({"course_path":reference})), seq:4,
+        }], vec![queued[0].operation_id.clone()])).unwrap();
+        assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='shared'", [], |row| row.get::<_,String>(0)).unwrap(), "cloud://shared");
+        assert_eq!(conn.query_row("SELECT course_path FROM sync_files WHERE id='shared'", [], |row| row.get::<_,String>(0)).unwrap(), reference);
+        queue_deferred_paths(&conn, true, false).unwrap();
+        assert!(pending(&conn, 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn drive_desktop_references_rebase_and_wait_for_server_capability() {
+        let mut source = database();
+        enable(&source);
+        source.execute("INSERT INTO settings VALUES(?1,?2)", params![crate::course_paths::DRIVE_ROOT_KEY,r"X:\Google Drive"]).unwrap();
+        let reference = crate::course_paths::stored(&source, r"x:\google drive\My Drive\课程\100%.pdf").unwrap();
+        assert_eq!(reference, "drive://My Drive/课程/100%25.pdf");
+        source.execute("INSERT INTO file_assets VALUES('drive-local',?1)", [&reference]).unwrap();
+        let mut legacy = pending(&source, 100).unwrap();
+        assert_eq!(legacy[0].changes[0].data.as_ref().unwrap()["drive_path"], reference);
+        prepare_wire_operations(&mut legacy, true, false);
+        let metadata = legacy[0].changes[0].data.clone().unwrap();
+        assert_eq!(metadata["name"], "100%.pdf");
+        assert!(metadata.get("drive_path").is_none());
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("Google Drive"));
+        replay(&mut source, &response(vec![Entity {
+            entity_type:"file".into(), entity_id:"drive-local".into(), seq:1, data:Some(metadata.clone()),
+        }], vec![legacy.remove(0).operation_id])).unwrap();
+        queue_deferred_paths(&source, true, true).unwrap();
+        queue_deferred_paths(&source, true, true).unwrap();
+        let mut deferred = pending(&source, 100).unwrap();
+        assert_eq!(deferred.len(), 1);
+        let patch = deferred.remove(0).changes.remove(0).data.unwrap();
+        assert_eq!(patch, json!({"course_path":null,"drive_path":reference}));
+
+        let mut target = database();
+        let root = std::env::temp_dir().join(format!("homeworkbook-drive-root-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("My Drive").join("课程");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("100%.pdf");
+        std::fs::write(&file, b"example").unwrap();
+        target.execute("INSERT INTO settings VALUES(?1,?2)", params![crate::course_paths::DRIVE_ROOT_KEY,root.to_str().unwrap()]).unwrap();
+        replay(&mut target, &response(vec![
+            Entity { entity_type:"file".into(), entity_id:"drive-local".into(), seq:1, data:Some(metadata) },
+            Entity { entity_type:"file".into(), entity_id:"drive-local".into(), seq:2, data:Some(patch) },
+        ], vec![])).unwrap();
+        let path: String = target.query_row("SELECT path FROM file_assets WHERE id='drive-local'", [], |row| row.get(0)).unwrap();
+        assert_eq!(path, reference);
+        assert_eq!(Path::new(&crate::course_paths::resolve(&target, &path).unwrap()), file);
+        assert!(crate::course_paths::resolve(&target, "drive://../escape.pdf").is_err());
+        assert!(pending(&target, 100).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
