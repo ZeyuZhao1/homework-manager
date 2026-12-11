@@ -1,4 +1,5 @@
 //! Optional, explicit personal synchronization. Payloads are constructed from a fixed whitelist.
+pub(crate) mod checkpoints;
 pub(crate) mod watch;
 
 use crate::db::AppState;
@@ -24,6 +25,22 @@ const RESPONSE_TOO_LARGE: &str = "同步响应超出大小限制";
 const CAPABILITIES_TTL: Duration = Duration::from_secs(5 * 60);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_CAPABILITIES: Mutex<Option<CachedCapabilities>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static WORKSPACE_VISIBLE: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_workspace_visible(visible: bool) {
+    let changed = WORKSPACE_VISIBLE.send_if_modified(|current| {
+        let changed = *current != visible;
+        *current = visible;
+        changed
+    });
+    if changed && !visible {
+        watch::stop(None);
+    }
+}
+
 struct Running;
 impl Drop for Running {
     fn drop(&mut self) {
@@ -94,6 +111,15 @@ pub struct Status {
     service_config_path: String,
     pub baseline_counts: Value,
 }
+
+#[derive(Debug, Serialize)]
+pub struct RuntimeStatus {
+    enabled: bool,
+    connected: bool,
+    pending: bool,
+    cursor: i64,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Config {
     #[serde(default)]
@@ -206,6 +232,7 @@ const SPECS: &[Spec] = &[
             "source_text",
             "created_at",
             "updated_at",
+            "trashed_at",
         ],
         filter: "1",
     },
@@ -408,7 +435,7 @@ fn object(spec: &Spec, prefix: &str) -> String {
     let mut fields = spec
         .columns
         .iter()
-        .filter(|c| !(spec.kind == "file" && **c == "cloud_version"))
+        .filter(|c| !matches!((spec.kind, **c), ("file", "cloud_version") | ("assignment", "trashed_at")))
         .map(|c| {
             if spec.kind == "module_state" && *c == "enabled" {
                 format!("'{c}',json(CASE WHEN {prefix}.{c} THEN 'true' ELSE 'false' END)")
@@ -420,7 +447,14 @@ fn object(spec: &Spec, prefix: &str) -> String {
     if spec.kind == "assignment" {
         fields.push(format!("'custom_fields',json(COALESCE((SELECT json_group_object(field_key,field_value) FROM assignment_custom_fields WHERE assignment_id={prefix}.id),'{{}}'))"));
     }
-    format!("json_object({})", fields.join(","))
+    let data = format!("json_object({})", fields.join(","));
+    if spec.kind == "assignment" {
+        // A baseline missing trash state must not restore an assignment on another device.
+        // Explicit restores are captured by the separate per-field UPDATE trigger.
+        format!("CASE WHEN {prefix}.trashed_at IS NULL THEN {data} ELSE json_set({data},'$.trashed_at',{prefix}.trashed_at) END")
+    } else {
+        data
+    }
 }
 fn queue_sql(kind: &str, key: &str, data: &str) -> String {
     format!("INSERT INTO sync_outbox(entity_type,entity_id,data) VALUES('{kind}',{key},{data});")
@@ -474,6 +508,19 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         ).map_err(sql_error)?;
         if needs_archive_column {
             conn.execute_batch("ALTER TABLE semesters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));").map_err(sql_error)?;
+        }
+        if exists(conn, "assignments")? {
+            let has_trash_column: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assignments') WHERE name='trashed_at')",
+                [], |row| row.get(0),
+            ).map_err(sql_error)?;
+            if !has_trash_column {
+                conn.execute_batch("ALTER TABLE assignments ADD COLUMN trashed_at TEXT;").map_err(sql_error)?;
+            }
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS assignments_in_trash ON assignments(trashed_at DESC,id)
+                 WHERE trashed_at IS NOT NULL;"
+            ).map_err(sql_error)?;
         }
         let has_baseline: bool = {
             let mut stmt = conn
@@ -721,13 +768,22 @@ async fn request(
     body: Option<Value>,
     auth: bool,
 ) -> Result<Value, String> {
-    let url = validate_url(&c.server_url)?;
-    let mut req = client()?.request(method, format!("{url}{path}"));
-    if auth {
-        if c.device_id.is_empty() {
-            return Err("请先配对设备".into());
-        }
-        req = req.bearer_auth(secret(&c.device_id)?);
+    let origin = validate_url(&c.server_url)?;
+    let credential = if auth { Some(secret(&c.device_id)?) } else { None };
+    request_with_client(&client()?, &origin, method, path, body, credential.as_deref()).await
+}
+
+async fn request_with_client(
+    http: &reqwest::Client,
+    origin: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    credential: Option<&str>,
+) -> Result<Value, String> {
+    let mut req = http.request(method, format!("{origin}{path}"));
+    if let Some(token) = credential {
+        req = req.bearer_auth(token);
     }
     if let Some(b) = body {
         req = req.json(&b)
@@ -802,6 +858,43 @@ fn status(state: &AppState) -> Result<Status, String> {
 #[tauri::command]
 pub fn sync_status(state: State<'_, AppState>) -> Result<Status, String> {
     status(&state)
+}
+
+fn runtime_status(state: &AppState) -> Result<RuntimeStatus, String> {
+    let config = read_config(state)?;
+    let connected = !config.device_id.is_empty();
+    if !connected {
+        return Ok(RuntimeStatus { enabled: false, connected, pending: false, cursor: 0 });
+    }
+    // Recheck legacy capabilities so data parked for unsupported fields can
+    // resume after a Worker upgrade, even if the remote cursor didn't change.
+    let needs_capabilities = SYNC_CAPABILITIES.lock().map_or(true, |cache| {
+        cache.as_ref().filter(|entry| {
+            entry.server_url == config.server_url && entry.device_id == config.device_id
+        }).is_none_or(|entry| {
+            let capabilities = entry.capabilities;
+            entry.checked_at.elapsed() >= CAPABILITIES_TTL
+                && !(capabilities.course_paths && capabilities.ai_routing
+                    && capabilities.semester_archive && capabilities.assignment_trash)
+        })
+    });
+    let conn = state.db.lock().map_err(|_| "数据库繁忙")?;
+    conn.query_row(
+        "SELECT enabled, cursor, baseline_pending != 0 OR EXISTS(SELECT 1 FROM sync_outbox)
+         FROM sync_runtime WHERE id=1",
+        [],
+        |row| Ok(RuntimeStatus {
+            enabled: row.get(0)?,
+            connected,
+            cursor: row.get(1)?,
+            pending: row.get::<_, bool>(2)? || needs_capabilities,
+        }),
+    ).map_err(sql_error)
+}
+
+#[tauri::command]
+pub async fn sync_runtime_status(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
+    runtime_status(&state)
 }
 #[tauri::command]
 pub fn sync_open_service_config_directory(state: State<'_, AppState>) -> Result<(), String> {
@@ -1306,6 +1399,14 @@ fn apply_entity(
             continue;
         }
         if let Some(v) = payload.get(*col) {
+            if kind == "assignment" && *col == "trashed_at" && !v.is_null()
+                && !v.as_str().is_some_and(|stamp| {
+                    chrono::DateTime::parse_from_rfc3339(stamp).is_ok_and(|date|
+                        date.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true) == stamp)
+                })
+            {
+                return Err("回收站时间无效".into());
+            }
             fields.push((col, v.clone()));
         }
     }
@@ -1325,7 +1426,7 @@ fn apply_entity(
             if !fields.iter().any(|(k, _)| k == col) {
                 let v = match *col {
                     "max_occurrences" | "end_at" | "scheduled_at" | "due_at" | "assignment_id"
-                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" => Value::Null,
+                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" | "trashed_at" => Value::Null,
                     "sequence_no" | "overridden" | "drive_unavailable" | "archived" => json!(0),
                     "enabled" => json!(true),
                     "status" => json!(if kind == "assignment" {
@@ -1523,6 +1624,8 @@ struct SyncCapabilities {
     course_paths: bool,
     ai_routing: bool,
     semester_archive: bool,
+    assignment_trash: bool,
+    shared_checkpoint: bool,
 }
 
 impl SyncCapabilities {
@@ -1537,6 +1640,8 @@ impl SyncCapabilities {
             course_paths: supported("/capabilities/course_paths"),
             ai_routing: supported("/capabilities/ai_provider_fallback"),
             semester_archive: supported("/capabilities/semester_archive"),
+            assignment_trash: supported("/capabilities/assignment_trash"),
+            shared_checkpoint: supported("/capabilities/shared_checkpoint"),
         })
     }
 }
@@ -1601,12 +1706,12 @@ fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
     }
 }
 
-fn prepare_semester_archive_operations(operations: &mut [Operation]) {
+fn prepare_optional_field_operations(operations: &mut [Operation], entity: &str, field: &str) {
     for operation in operations {
         operation.changes.retain_mut(|change| {
-            if change.entity_type == "semester" {
+            if change.entity_type == entity {
                 if let Some(fields) = change.data.as_mut().and_then(Value::as_object_mut) {
-                    fields.remove("archived");
+                    fields.remove(field);
                     return !fields.is_empty();
                 }
             }
@@ -1623,6 +1728,17 @@ fn queue_deferred_semester_archives(conn: &Connection) -> Result<(), String> {
          WHERE b.data IS NOT NULL AND s.archived <> coalesce(json_extract(b.data,'$.archived'),0)
            AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_type='semester' AND o.entity_id=s.id
              AND (o.data IS NULL OR json_type(o.data,'$.archived') IS NOT NULL));",
+    ).map_err(sql_error)
+}
+
+fn queue_deferred_assignment_trash(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "INSERT INTO sync_outbox(entity_type,entity_id,data)
+         SELECT 'assignment',a.id,json_object('trashed_at',a.trashed_at)
+         FROM assignments a JOIN sync_shadow s ON s.entity_type='assignment' AND s.entity_id=a.id
+         WHERE s.data IS NOT NULL AND a.trashed_at IS NOT json_extract(s.data,'$.trashed_at')
+           AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_type='assignment' AND o.entity_id=a.id
+             AND (o.data IS NULL OR json_type(o.data,'$.trashed_at') IS NOT NULL));",
     ).map_err(sql_error)
 }
 
@@ -1819,29 +1935,22 @@ where
     }
 }
 
-async fn request_sync_page(
-    state: &AppState,
-    config: &Config,
-    body: Value,
-    limit: &mut usize,
-) -> Result<Response, String> {
-    bounded_sync_page(body, limit, |body| async move {
-        ensure_active(state, config)?;
-        request(config, reqwest::Method::POST, "/api/sync", Some(body), true).await
-    })
-    .await
-}
-
 async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String> {
     ensure_active(state, config)?;
+    // One pool and one Keychain read for the entire round. Dropping the round
+    // drops the pool, including when macOS suspends automatic synchronization.
+    let http = client()?;
+    let token = secret(&config.device_id)?;
     let SyncCapabilities {
         course_paths,
         ai_routing,
         semester_archive,
+        assignment_trash,
+        ..
     } = sync_capabilities(
         &SYNC_CAPABILITIES,
         config,
-        request(config, reqwest::Method::GET, "/api/health", None, false),
+        request_with_client(&http, &config.server_url, reqwest::Method::GET, "/api/health", None, None),
     )
     .await;
     let mut page_limit = DEFAULT_PAGE_LIMIT;
@@ -1855,6 +1964,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
                 queue_deferred_course_paths(&tx)?;
             }
             if semester_archive && round == 0 { queue_deferred_semester_archives(&tx)?; }
+            if assignment_trash && round == 0 { queue_deferred_assignment_trash(&tx)?; }
             let (cursor, phase) = tx
                 .query_row(
                     "SELECT cursor,baseline_pending FROM sync_runtime WHERE id=1",
@@ -1864,7 +1974,8 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
                 .map_err(sql_error)?;
             let mut operations = pending_for_wire(&tx, 100, ai_routing)?;
             prepare_wire_operations(&mut operations, course_paths);
-            if !semester_archive { prepare_semester_archive_operations(&mut operations); }
+            if !semester_archive { prepare_optional_field_operations(&mut operations, "semester", "archived"); }
+            if !assignment_trash { prepare_optional_field_operations(&mut operations, "assignment", "trashed_at"); }
             let mut blocked = None;
             let mut ready = 0;
             for operation in &mut operations {
@@ -1881,8 +1992,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
         if baseline_pending == 1 {
             // Pause cloud generation before importing any existing occurrence/assignment pair.
             let response = request_sync_page(
-                state,
-                config,
+                state, config, &http, &token,
                 json!({"cursor":cursor,"operations":[],"baseline":"begin"}),
                 &mut page_limit,
             )
@@ -1892,7 +2002,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
         }
         let pull_only = operations.is_empty();
         let body = sync_request_body(cursor, operations)?;
-        let response = request_sync_page(state, config, body, &mut page_limit).await?;
+        let response = request_sync_page(state, config, &http, &token, body, &mut page_limit).await?;
         replay_active(state, config, &response, None)?;
         config.last_synced_at = Some(response.server_time);
         config.error = None;
@@ -1914,8 +2024,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
             if !has_pending {
                 if baseline_pending == 2 {
                     let completion = request_sync_page(
-                        state,
-                        config,
+                        state, config, &http, &token,
                         json!({"cursor":response.cursor,"operations":[],"baseline":"complete"}),
                         &mut page_limit,
                     )
@@ -1931,24 +2040,68 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
     Err("本轮同步量较大，请再次同步以继续".into())
 }
 
-#[tauri::command]
-pub async fn sync_now(state: State<'_, AppState>) -> Result<Status, String> {
+async fn request_sync_page(
+    state: &AppState,
+    config: &Config,
+    http: &reqwest::Client,
+    token: &str,
+    body: Value,
+    limit: &mut usize,
+) -> Result<Response, String> {
+    bounded_sync_page(body, limit, |body| async move {
+        ensure_active(state, config)?;
+        request_with_client(http, &config.server_url, reqwest::Method::POST, "/api/sync", Some(body), Some(token)).await
+    }).await
+}
+
+async fn run_sync(state: &AppState) -> Result<(), String> {
     if RUNNING.swap(true, Ordering::AcqRel) {
         return Err("同步正在进行".into());
     }
     let _running = Running;
-    let mut config = read_config(&state)?;
-    let result = sync_rounds(&state, &mut config).await;
+    let mut config = read_config(state)?;
+    let result = sync_rounds(state, &mut config).await;
     if let Err(ref error) = result {
         config.error = Some(error.clone());
     }
-    let actual = read_config(&state)?;
+    let actual = read_config(state)?;
     if actual.device_id != config.device_id || actual.server_url != config.server_url {
         return Err("设备连接已改变，已停止本轮同步".into());
     }
-    write_config(&state, &config)?;
-    result?;
+    write_config(state, &config)?;
+    result
+}
+
+#[tauri::command]
+pub async fn sync_now(state: State<'_, AppState>) -> Result<Status, String> {
+    run_sync(&state).await?;
     status(&state)
+}
+
+#[cfg(target_os = "macos")]
+async fn sync_if_visible(
+    mut visibility: tokio::sync::watch::Receiver<bool>,
+    round: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    use futures_util::future::{select, Either};
+    if !*visibility.borrow_and_update() {
+        return Err("自动同步已暂停".into());
+    }
+    // Transactions contain no await points. A cancelled HTTP request may have
+    // reached the service; pending operations keep their original IDs for retry.
+    match select(Box::pin(visibility.changed()), Box::pin(round)).await {
+        Either::Left(_) => Err("自动同步已暂停".into()),
+        Either::Right((result, _)) => result,
+    }
+}
+
+#[tauri::command]
+pub async fn sync_now_automatic(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
+    #[cfg(target_os = "macos")]
+    sync_if_visible(WORKSPACE_VISIBLE.subscribe(), run_sync(&state)).await?;
+    #[cfg(not(target_os = "macos"))]
+    run_sync(&state).await?;
+    runtime_status(&state)
 }
 #[tauri::command]
 pub async fn sync_devices(state: State<'_, AppState>) -> Result<Value, String> {
@@ -2265,6 +2418,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_round_reuses_the_connection_for_health_and_sync() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        tauri::async_runtime::block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let server = tauri::async_runtime::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                for target in ["GET /api/health HTTP/1.1\r\n", "POST /api/sync HTTP/1.1\r\n"] {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    assert_eq!(line, target);
+                    while line != "\r\n" {
+                        line.clear();
+                        assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    }
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
+                }
+            });
+            let http = client().unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                request_with_client(&http, &origin, reqwest::Method::GET, "/api/health", None, None).await.unwrap();
+                request_with_client(&http, &origin, reqwest::Method::POST, "/api/sync", None, None).await.unwrap();
+                server.await.unwrap();
+            }).await.unwrap();
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hiding_cancels_an_in_flight_automatic_request_even_after_a_quick_reopen() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        struct RequestGuard(Arc<AtomicBool>);
+        impl Drop for RequestGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        tauri::async_runtime::block_on(async {
+            let (visibility, visible) = tokio::sync::watch::channel(true);
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let dropped = Arc::new(AtomicBool::new(false));
+            let request = RequestGuard(dropped.clone());
+            let round = tauri::async_runtime::spawn(sync_if_visible(visible, async move {
+                let _request = request;
+                started.send(()).unwrap();
+                std::future::pending().await
+            }));
+            ready.await.unwrap();
+            visibility.send_replace(false);
+            visibility.send_replace(true);
+            let result = tokio::time::timeout(Duration::from_secs(2), round).await.unwrap().unwrap();
+            assert_eq!(result, Err("自动同步已暂停".into()));
+            assert!(dropped.load(Ordering::Relaxed));
+            assert!(sync_if_visible(visibility.subscribe(), async { Ok(()) }).await.is_ok());
+        });
+    }
+
+    #[test]
     fn capabilities_are_cached_only_for_a_valid_response_on_the_current_connection() {
         tauri::async_runtime::block_on(async {
             let cache = Mutex::new(None);
@@ -2276,13 +2489,15 @@ mod tests {
             let health = || async {
                 Ok(json!({
                     "service":"homework-personal-sync","protocol":1,
-                    "capabilities":{"course_paths":true,"ai_provider_fallback":true,"semester_archive":true}
+                    "capabilities":{"course_paths":true,"ai_provider_fallback":true,"semester_archive":true,"assignment_trash":true,"shared_checkpoint":true}
                 }))
             };
             let expected = SyncCapabilities {
                 course_paths: true,
                 ai_routing: true,
                 semester_archive: true,
+                assignment_trash: true,
+                shared_checkpoint: true,
             };
             assert_eq!(sync_capabilities(&cache, &config, health()).await, expected);
             assert_eq!(

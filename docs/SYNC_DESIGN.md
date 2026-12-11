@@ -16,7 +16,7 @@ Desktop clients check `capabilities.course_paths` in `GET /api/health`. Older se
 - Semester archive is an optional field on semester entities. The desktop filters that field for older Workers and reconciles the local flag against the shadow when support becomes available. Archived semesters pause recurring generation.
 - Attachments synchronize names and association metadata by default. Each content upload requires explicit confirmation. A later local file change never automatically uploads a replacement.
 - Local paths, course roots, filesystem signatures, native rename/undo state and module executables stay on their device. Replaying a remote change never renames, moves, deletes or uploads local files.
-- Workflow receipts, attachment fingerprints, announcement revision history and resume checkpoints are desktop-only records. Changes to assignment requirements and status use the existing assignment entity.
+- Workflow receipts, attachment fingerprints, announcement revision history and local resume checkpoints stay on the desktop. Users can explicitly write or read a separate shared checkpoint on paired devices. Changes to assignment requirements and status use the existing assignment entity.
 - The last server-received modification wins per modified field. Server sequence numbers determine order; replaying the same operation ID does not create a later modification. A tombstone cannot be implicitly restored by a stale edit.
 - Cloud-managed recurrence is generated only by the server; offline desktop edits are queued and become effective after synchronization. Local-only installations retain their current scheduler.
 - Desktop AI credentials stay in system credential storage. Web AI uses separately configured private Worker secrets, never database, backups or repository content.
@@ -39,6 +39,10 @@ Types live in `src/sync/protocol.ts`. All routes use JSON except attachment bodi
 | `POST /api/logout` | Revoke current device session |
 | `GET /api/snapshot` | Authenticated CloudSnapshot; when the Worker advertises `snapshot_delta`, `?cursor=N` returns a paginated CloudSnapshotDelta if the cursor is within the server history, or a full snapshot if it is ahead |
 | `POST /api/sync` | Authenticated SyncRequest -> SyncResponse |
+| `GET /api/checkpoints/:assignmentId` | Authenticated, explicitly requested shared checkpoint or null |
+| `PUT /api/checkpoints/:assignmentId` | Authenticated `{note,page,link_id}`; returns the saved checkpoint with server timestamp |
+| `DELETE /api/checkpoints/:assignmentId` | Authenticated, clears the shared checkpoint |
+
 | `GET /api/sync/watch` | Authenticated WebSocket when the Worker advertises `sync_watch`. Browser upgrades require same-origin Cookie authorization, desktop upgrades use a native Bearer credential |
 | `PUT /api/files/:id/content` | Explicit `X-Upload-Confirmed: true`, raw body and content type; immutable R2 version, publish metadata after success |
 | `GET /api/files/:id/content` | Authenticated current uploaded content |
@@ -56,7 +60,7 @@ Rate-limit unauthenticated pairing/bootstrap/recovery endpoints. Never return se
 Payloads mirror database rows except where explicitly narrowed. Each entity has the stable source ID; `id` itself is carried as `entity_id`.
 
 - semester: `name`; course: `semester_id,name,code`.
-- assignment: its current domain fields and `custom_fields`; no local path fields.
+- assignment: current domain fields and `custom_fields`. `trashed_at` is nullable and gated by `capabilities.assignment_trash`. Web permanent deletion sets `require_trashed: true` on the tombstone mutation. Older clients keep the existing deletion contract.
 - file: `name,mime,size,cloud_version` (optional), nullable `course_path`. The latter is a validated `course://<course_id>/<relative_path>` reference; it carries only a course ID and paths inside that course. Absolute local `path` and course roots are never transmitted. Desktop resolves the reference against its own course directory; a device without that directory reports the asset as missing.
 - link: `assignment_id,file_id,role,page,chapter,problem,note`.
 - common_file: `course_id,file_id,kind,label`, ID `course_id:file_id`.
@@ -106,3 +110,7 @@ Authenticated Drive API: `GET /api/drive/status`, `POST /api/drive/flows`, `POST
 Native commands are `drive_request` with an allowlisted action and `register_drive_files`. Explicit requests work while automatic sync is paused; new references are captured by the next baseline on resume. Names/access changes append `metadata_refreshed` history. Disconnection invalidates pending generations and deletes encrypted provider credentials but retains business references.
 
 同步变更页最多 500 条，整个 JSON 响应最多 2 MiB，包含操作确认列表。服务端可先返回操作确认，保留原游标并提示继续拉取。桌面遇到旧服务端回复超限时沿用操作 ID 并减小页数。网页导入按作业分组原子提交作业、关联与历史，同一网页会话内用相同审核内容重试时沿用原批次和记录 ID。
+
+变更页直接使用 SQLite 已保存的 JSON，并按 UTF-8 字节计算分页上限。全量快照同步采集同一版本的原始记录，再分块发送 JSON。事务内仍会确认无实际字段变化的操作，这类操作保持游标，实时订阅也无需接收变更通知。级联删除按实体关系与索引筛选关联行，并为实际移除的关联保留历史记录。
+
+具有 `Content-Length` 的附件上传在校验大小后流式写入私有 R2，长度未知时沿用 20 MiB 有界读取。上传成功后才提交版本与大小。并发替换时，数据库事务返回被替换的实际版本，供 Worker 清理。

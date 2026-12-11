@@ -3,10 +3,21 @@ import { save } from '@tauri-apps/plugin-dialog'
 import type { PairResult, SyncDevice, SyncStatus } from './protocol'
 import type { CloseReason, WatchConnection } from './watch'
 export interface DesktopSyncStatus extends SyncStatus { baseline_counts?: Record<string, number>; service_config_path?: string }
+export type DesktopSyncProgress = Pick<SyncStatus, 'enabled' | 'connected' | 'cursor'> & { pending: boolean }
 let inFlight: Promise<DesktopSyncStatus> | undefined
+let automaticInFlight: Promise<DesktopSyncProgress> | undefined
 function synchronize() {
-  if (!inFlight) inFlight = invoke<DesktopSyncStatus>('sync_now').finally(() => { inFlight = undefined })
+  inFlight ??= (async () => {
+    // Explicit requests can continue even when a background round is cancelled.
+    await automaticInFlight?.catch(() => {})
+    return invoke<DesktopSyncStatus>('sync_now')
+  })().finally(() => { inFlight = undefined })
   return inFlight
+}
+function synchronizeAutomatically() {
+  if (inFlight) return inFlight.then(status => ({ ...status, pending: status.pending > 0 }))
+  automaticInFlight ??= invoke<DesktopSyncProgress>('sync_now_automatic').finally(() => { automaticInFlight = undefined })
+  return automaticInFlight
 }
 const watch: WatchConnection = (notify, closed) => {
   const id = crypto.randomUUID()
@@ -26,6 +37,8 @@ const watch: WatchConnection = (notify, closed) => {
 }
 export const desktopSync = {
   status: () => invoke<DesktopSyncStatus>('sync_status'),
+  runtimeStatus: () => invoke<DesktopSyncProgress>('sync_runtime_status'),
+  automatic: synchronizeAutomatically,
   openServiceConfiguration: () => invoke<void>('sync_open_service_config_directory'),
   start: (serverUrl: string, deviceName: string) => invoke<{ pair_id: string; code: string; expires_at: string }>('sync_pair_start', { serverUrl, deviceName }),
   poll: () => invoke<PairResult>('sync_pair_poll'),

@@ -1,6 +1,7 @@
+import { OfflineSettings } from './sync/OfflineView'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import { ChevronRight, ChevronDown, ChevronUp, Cloud, ExternalLink, FileText, Folder, FolderOpen, History, Link2, Monitor, Pencil, Plus, Puzzle, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react'
+import { ChevronRight, ChevronDown, ChevronUp, Cloud, ExternalLink, FileText, Folder, FolderOpen, History, Link2, Monitor, Pencil, Plus, Puzzle, RotateCcw, Search, Upload, X } from 'lucide-react'
 import { service } from './service'
 import { roleLabels } from './types'
 import type { Course, FileAsset, ModuleDescriptor, Settings, Snapshot } from './types'
@@ -127,14 +128,19 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo, onBatc
   return <section className="file-workspace">
     <header className="page-header"><div><h1>文件</h1><p>{usedFiles.length} 个关联文件{missingCount ? <> · <span className="danger-text">{missingCount} 个链接待修复</span></> : null}</p></div></header>
     <div className="file-page-toolbar" data-native-fixed>
-      <div className="search-field"><Search size={17} aria-hidden="true" /><input value={query} onChange={event => { setQuery(event.target.value); setLimit(fileBatchSize) }} placeholder="搜索文件名或路径" aria-label="搜索文件" /></div>
-      <select data-native-control="file-type" aria-label="按文件类型筛选" value={typeFilter} onChange={event => { setTypeFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="image">图片</option><option value="other">其他</option></select>
-      <select data-native-control="file-course" aria-label="按课程筛选" value={courseFilter} onChange={event => { setCourseFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部课程</option>{snapshot.courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
-      <label className="checkbox-label"><input type="checkbox" checked={missingOnly} onChange={event => { setMissingOnly(event.target.checked); setLimit(fileBatchSize) }} />仅显示失效链接</label>
-      {repairable.length ? <button className="button button-quiet" type="button" onClick={() => setRepairIds(repairable)}><Link2 size={16} aria-hidden="true" />批量修复（{repairable.length}）</button> : null}
+      <div className="search-field filter-control"><Search size={17} aria-hidden="true" /><input value={query} onChange={event => { setQuery(event.target.value); setLimit(fileBatchSize) }} placeholder="搜索文件名或路径" aria-label="搜索文件" /></div>
+      <select className="filter-control" data-native-control="file-type" aria-label="按文件类型筛选" value={typeFilter} onChange={event => { setTypeFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="image">图片</option><option value="other">其他</option></select>
+      <select className="filter-control" data-native-control="file-course" aria-label="按课程筛选" value={courseFilter} onChange={event => { setCourseFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部课程</option>{snapshot.courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
+      <label className="checkbox-label"><input type="checkbox" aria-label="仅显示失效链接" checked={missingOnly} onChange={event => { setMissingOnly(event.target.checked); setLimit(fileBatchSize) }} />仅失效</label>
     </div>
     <div className="file-workspace-body">
-      {hasFilters ? <div className="workspace-results"><span role="status">{visible.length} 个匹配文件</span><button type="button" onClick={clearFilters}><X size={14} aria-hidden="true" />清除筛选</button></div> : null}
+      {hasFilters || repairable.length ? <div className="workspace-results">
+        {hasFilters ? <span role="status">{visible.length} 个匹配文件</span> : null}
+        <div className="file-result-actions">
+          {hasFilters ? <button type="button" onClick={clearFilters}><X size={14} aria-hidden="true" />清除筛选</button> : null}
+          {repairable.length ? <button type="button" onClick={() => setRepairIds(repairable)} aria-label={`批量修复 ${repairable.length} 个失效附件`}><Link2 size={15} aria-hidden="true" />批量修复</button> : null}
+        </div>
+      </div> : null}
       <div className="file-page-list">
         {visible.slice(0, limit).map(({ file, relations }) => {
           const name = attachmentName(file)
@@ -256,17 +262,60 @@ export function SettingsPage({ snapshot, onSaveSettings, onThemeChange, onEditCo
     settingsScroll.current?.scrollTo({ top: 0 })
   }
   return <><header className="page-header"><div><h1>设置</h1></div></header>
-    <div className="workspace-settings">
+    <div className="workspace-settings" data-keep-macos-window={settings.naming_template !== snapshot.settings.naming_template ? '' : undefined}>
       <nav className="settings-category-nav" aria-label="设置分类">{categories.map(item => <button key={item.id} type="button" className={category === item.id ? 'active' : ''} aria-current={category === item.id ? 'page' : undefined} onClick={() => { setCategory(item.id); settingsScroll.current?.scrollTo({ top: 0 }) }}><item.icon size={17} aria-hidden="true" /><span><strong>{item.title}</strong><small>{item.description}</small></span></button>)}</nav>
       <div className="settings-category-content" data-native-overlap data-connections={category === 'connections' || undefined}>
-        {category === 'connections' ? <div className="connection-switcher" role="group" aria-label="连接与数据分类" data-native-fixed>
+        {category === 'connections' ? <div className="connection-switcher touch-segments" role="group" aria-label="连接与数据分类" data-native-fixed>
           {connections.map(item => <button key={item.id} type="button" aria-pressed={connection === item.id} data-native-control={`settings-${item.id}`}
             data-native-tint={connection === item.id ? 'accent' : undefined} onClick={() => chooseConnection(item.id)}>{item.label}</button>)}
         </div> : null}
         <div className="settings-scroll" ref={settingsScroll} data-native-scroll-under>
-        <div className="settings-column" hidden={category !== 'learning'}><section className="settings-card"><div className="settings-card-title"><div><h2>学期与课程目录</h2><p>文件仍在原位置；目录用于按课程浏览和搜索。</p></div><button className="button button-quiet" onClick={onAddSemester}><Plus size={16} />添加学期</button></div>{snapshot.semesters.map(semester => <div className="semester-settings" key={semester.id}><div className="semester-settings-heading"><div><strong>{semester.name}{semester.archived ? '（已归档）' : ''}</strong><small>{semester.source_root || '未关联学期根目录'}</small></div>{service.isDesktop && snapshot.courses.some(course => course.semester_id === semester.id) ? <button className="button button-quiet" type="button" aria-label={`复用学期：${semester.name}`} onClick={() => setReuseSource(semester.id)}>复用学期</button> : null}<button className="button button-quiet" type="button" onClick={() => onToggleSemesterArchive(semester)}>{semester.archived ? '恢复学期' : '归档学期'}</button>{semester.archived ? <button className="button button-quiet" type="button" onClick={() => onViewArchived(semester.id)}>查看历史作业</button> : null}<button className="button button-quiet mobile-add-course" disabled={!!semester.archived} onClick={() => onEditCourse({ id: '', semester_id: semester.id, name: '', code: '', folder_path: '' })}><Plus size={15} />课程</button><button className="icon-button danger-hover" onClick={() => onDeleteSemester(semester.id)} disabled={snapshot.semesters.length <= 1} title={snapshot.semesters.length <= 1 ? '至少保留一个学期' : `删除 ${semester.name}`}><Trash2 size={16} /></button></div>{snapshot.courses.filter(c => c.semester_id === semester.id).map(course => <div key={course.id} className="course-settings-with-template"><button className="course-settings-row" aria-label={`编辑课程：${course.name}`} onClick={() => onEditCourse(course)}><Folder size={17} aria-hidden="true" /><span>{course.name}<small title={course.folder_path || undefined}>{course.folder_path || '未关联文件夹'}</small></span><Pencil size={15} aria-hidden="true" /></button>{service.isDesktop ? <button className="button button-quiet" type="button" aria-label={`课程模板：${course.name}`} onClick={() => setTemplateCourse(course)}>课程模板</button> : null}</div>)}</div>)}</section></div>
+        <div className="settings-column" hidden={category !== 'learning'}>
+          <section className="settings-card">
+            <div className="settings-card-title">
+              <div><h2>学期与课程目录</h2><p>文件仍在原位置；目录用于按课程浏览和搜索。</p></div>
+              <button className="button button-quiet" onClick={onAddSemester}><Plus size={16} />添加学期</button>
+            </div>
+            {snapshot.semesters.map(semester => {
+              const courses = snapshot.courses.filter(course => course.semester_id === semester.id)
+              const canDelete = snapshot.semesters.length > 1
+              return <div className="semester-settings" key={semester.id}>
+                <div className="semester-settings-heading">
+                  <div>
+                    <strong>{semester.name}{semester.archived ? '（已归档）' : ''}</strong>
+                    <small>{semester.source_root || '未关联学期根目录'}</small>
+                  </div>
+                  <div className="semester-settings-actions">
+                    <button className="button button-quiet mobile-add-course" type="button" disabled={!!semester.archived} onClick={() => onEditCourse({ id: '', semester_id: semester.id, name: '', code: '', folder_path: '' })}><Plus size={15} />课程</button>
+                    <select className="filter-control semester-actions-menu" aria-label={`学期操作：${semester.name}`} value="" onChange={event => {
+                      const action = event.currentTarget.value
+                      if (action === 'reuse') setReuseSource(semester.id)
+                      if (action === 'archive') onToggleSemesterArchive(semester)
+                      if (action === 'history') onViewArchived(semester.id)
+                      if (action === 'delete' && canDelete) onDeleteSemester(semester.id)
+                    }}>
+                      <option value="" disabled>更多</option>
+                      {semester.archived ? <option value="history">查看历史作业</option> : null}
+                      {service.isDesktop && courses.length ? <option value="reuse">复用学期…</option> : null}
+                      <option value="archive">{semester.archived ? '恢复学期' : '归档学期'}</option>
+                      {canDelete ? <option value="delete">删除学期…</option> : null}
+                    </select>
+                  </div>
+                </div>
+                {courses.map(course => <div key={course.id} className="course-settings-with-template">
+                  <button className="course-settings-row" aria-label={`编辑课程：${course.name}`} onClick={() => onEditCourse(course)}>
+                    <Folder size={17} aria-hidden="true" />
+                    <span>{course.name}<small title={course.folder_path || undefined}>{course.folder_path || '未关联文件夹'}</small></span>
+                    <Pencil size={15} aria-hidden="true" />
+                  </button>
+                  {service.isDesktop ? <button className="course-template-action text-link" type="button" aria-label={`课程模板：${course.name}`} onClick={() => setTemplateCourse(course)}>模板</button> : null}
+                </div>)}
+              </div>
+            })}
+          </section>
+        </div>
         <div className="settings-column" hidden={category !== 'appearance'}><section className="settings-card"><div className="settings-card-title"><div><h2>外观</h2><p>选择应用的显示主题，修改后立即生效。</p></div></div><div className="form-grid"><label className="form-field">界面主题<select value={snapshot.settings.theme} onChange={e => onThemeChange(e.target.value as Settings['theme'])}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>{service.isDesktop ? <label className="form-field span-2">命名模板<input value={settings.naming_template} onChange={e => update({ naming_template:e.target.value })} /></label> : null}</div>{service.isDesktop ? <p className="helper-text">可用字段：{'{course_code}'}、{'{material}'}、{'{scope}'}（s 节或 ch 章）；兼容 {'{sections}'}；也兼容 {'{semester}'}、{'{course}'}、{'{assignment}'}、{'{role}'}、{'{version}'}。原文件扩展名会保留。</p> : null}{service.isDesktop ? <button className="button button-primary" onClick={() => onSaveSettings({ ...settings, theme: snapshot.settings.theme })}>保存命名模板</button> : null}</section></div>
-        <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'sync'}><SyncSettings /></div>
+        <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'sync'}><SyncSettings />{service.isCloud && category === 'connections' && connection === 'sync' ? <OfflineSettings /> : null}</div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'drive'}><DriveSettings /></div>
         <div className="settings-column connection-settings" hidden={category !== 'connections' || connection !== 'backup'}>
           {service.isDesktop ? <section className="settings-card"><div className="settings-card-title"><div><h2>数据库备份</h2><p>备份作业、关联路径、文件历史、模块开关、常用文件、自定义字段和设置；不包含实际文件、提示词文件或 API 密钥。</p></div></div><div className="backup-buttons"><button className="button button-quiet" onClick={onBackup}><Upload size={16} />导出备份</button><button className="button button-quiet" onClick={onRestore} disabled={restoreLoading}><RotateCcw size={16} />{restoreLoading ? '正在检查备份…' : '预览并恢复备份'}</button><button className="button button-quiet" onClick={() => { void service.compactDatabase().then(() => window.alert("数据库已压缩")).catch(e => window.alert(`压缩失败：${errorText(e)}`)) }}>压缩数据库</button></div></section> : null}

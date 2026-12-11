@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Bookmark, ChevronDown, Trash2 } from 'lucide-react'
 import type { Course, Semester } from './types'
 import { Modal, errorText } from './ui'
@@ -18,6 +18,8 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
   const [views, setViews] = useState(readSavedViews)
   const [name, setName] = useState('')
   const [editing, setEditing] = useState(false)
+  const [datesOpen, setDatesOpen] = useState(false)
+  const dateFieldsId = useId()
   const [error, setError] = useState('')
   const matching = views.filter(view => sameCriteria(view, criteria))
   const [choice, setChoice] = useState('')
@@ -43,37 +45,38 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
     const next = existing ? views.map(view => view.id === existing.id ? item : view) : [...views, item]
     if (write(next)) { setChoice(item.id); setEditing(false) }
   }
-  return <div className="assignment-search-options" aria-label="作业搜索条件">
-    <div className="assignment-search-row">
-      <select aria-label="搜索学期范围" value={criteria.semester} onChange={event => {
+  const hasDates = !!(criteria.from || criteria.to)
+  return <div className="assignment-search-options" role="group" aria-label="作业搜索条件">
+    <div className="assignment-search-grid">
+      <select className="filter-control" aria-label="搜索学期范围" value={criteria.semester} onChange={event => {
         const semester = event.target.value === 'all' ? 'all' : 'current'
         const course = criteria.course && (semester === 'all' || courses.some(item => item.id === criteria.course && item.semester_id === semesterId)) ? criteria.course : ''
         applyScope({ semester, course })
-      }}><option value="current">当前学期</option><option value="all">所有进行中的学期</option></select>
-      <select aria-label="搜索课程范围" value={availableCourses.some(course => course.id === criteria.course) ? criteria.course : ''} onChange={event => applyScope({ course: event.target.value })}>
+      }}><option value="current">当前学期</option><option value="all">所有在读学期</option></select>
+      <select className="filter-control" aria-label="搜索课程范围" value={availableCourses.some(course => course.id === criteria.course) ? criteria.course : ''} onChange={event => applyScope({ course: event.target.value })}>
         <option value="">所有课程</option>
         {availableCourses.map(course => <option value={course.id} key={course.id}>{course.name}{criteria.semester === 'all' ? ` · ${semesterNames.get(course.semester_id) || ''}` : ''}</option>)}
       </select>
-      <details className="assignment-search-dates">
-        <summary>截止日期{criteria.from || criteria.to ? ' · 已选' : ''}<ChevronDown size={14} aria-hidden="true" /></summary>
-        <div className="assignment-search-date-fields">
-          <label>从<DateInput label="起始日期" type="date" value={criteria.from} max={criteria.to || undefined} onChange={from => applyScope({ from })} /></label>
-          <label>到<DateInput label="结束日期" type="date" value={criteria.to} min={criteria.from || undefined} onChange={to => applyScope({ to })} /></label>
-          {criteria.from || criteria.to ? <button className="button button-quiet" type="button" onClick={() => applyScope({ from: '', to: '' })}>清除日期</button> : null}
-          {criteria.from && criteria.to && criteria.from > criteria.to ? <small role="alert">起始日期应早于或等于结束日期。</small> : null}
-        </div>
-      </details>
+      <button className="filter-control date-filter-toggle" type="button" aria-label={hasDates ? '截止日期（已筛选）' : undefined}
+        aria-expanded={datesOpen} aria-controls={dateFieldsId} data-filtered={hasDates || undefined}
+        onClick={() => setDatesOpen(open => !open)}>截止日期<ChevronDown size={15} aria-hidden="true" /></button>
+      <button className="filter-control save-view-action" type="button" onClick={() => { setError(''); setName(active?.name || ''); setEditing(true) }}><Bookmark size={16} aria-hidden="true" />保存视图</button>
+      <div className="assignment-search-date-fields" id={dateFieldsId} hidden={!datesOpen}>
+        <label>从<DateInput label="起始日期" type="date" value={criteria.from} max={criteria.to || undefined} onChange={from => applyScope({ from })} /></label>
+        <label>到<DateInput label="结束日期" type="date" value={criteria.to} min={criteria.from || undefined} onChange={to => applyScope({ to })} /></label>
+        {hasDates ? <button className="filter-control" type="button" onClick={() => applyScope({ from: '', to: '' })}>清除日期</button> : null}
+        {criteria.from && criteria.to && criteria.from > criteria.to ? <small role="alert">起始日期应早于或等于结束日期。</small> : null}
+      </div>
     </div>
-    <div className="assignment-search-row">
-      {views.length ? <select aria-label="已保存视图" value={active?.id || ''} onChange={event => {
+    {views.length ? <div className="assignment-saved-views">
+      <select className="filter-control" aria-label="已保存视图" value={active?.id || ''} onChange={event => {
         const view = views.find(item => item.id === event.target.value)
         if (view) { setChoice(view.id); onApply(view) }
-      }}><option value="" disabled>打开已保存视图</option>{views.map(view => <option value={view.id} key={view.id}>{view.name}</option>)}</select> : null}
-      <button className="button button-quiet" type="button" onClick={() => { setError(''); setName(active?.name || ''); setEditing(true) }}><Bookmark size={16} aria-hidden="true" />保存视图</button>
-      {active ? <button type="button" className="icon-button" aria-label={`删除视图 ${active.name}`} onClick={() => {
+      }}><option value="" disabled>打开已保存视图</option>{views.map(view => <option value={view.id} key={view.id}>{view.name}</option>)}</select>
+      {active ? <button type="button" className="filter-control filter-control-icon" aria-label={`删除视图 ${active.name}`} onClick={() => {
         if (window.confirm(`删除已保存视图「${active.name}」？`)) write(views.filter(view => view.id !== active.id))
       }}><Trash2 size={16} aria-hidden="true" /></button> : null}
-    </div>
+    </div> : null}
     {!editing && error ? <p className="inline-error" role="alert">{error}</p> : null}
     {editing ? <Modal title="保存作业视图" onClose={() => setEditing(false)} footer={<>
       <button className="button button-quiet" type="button" onClick={() => setEditing(false)}>取消</button>

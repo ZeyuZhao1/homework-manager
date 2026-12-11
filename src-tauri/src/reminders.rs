@@ -12,10 +12,24 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 const PLANNED_START_FIELD: &str = "homeworkbook.planned_start_at";
+#[cfg(target_os = "macos")]
 const PENDING_LIMIT: usize = 48;
+#[cfg(not(target_os = "macos"))]
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 static REMINDERS_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(target_os = "macos")]
+struct ReminderRefill(tokio::sync::watch::Sender<Option<tokio::time::Instant>>);
+
+#[cfg(target_os = "macos")]
+fn set_refill(app: &AppHandle, delay: Option<Duration>) {
+    if let Some(refill) = app.try_state::<ReminderRefill>() {
+        refill.0.send_replace(delay.map(|delay| {
+            tokio::time::Instant::now() + delay.min(Duration::from_secs(30 * 86_400))
+        }));
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -152,7 +166,7 @@ fn pending_records(
         JOIN courses c ON c.id=a.course_id JOIN semesters s ON s.id=c.semester_id
         LEFT JOIN assignment_custom_fields z ON z.assignment_id=a.id AND z.field_key=?2
         LEFT JOIN assignment_custom_fields p ON p.assignment_id=a.id AND p.field_key=?1
-        WHERE s.archived=0 AND a.status <> 'submitted' AND (a.due_at IS NOT NULL OR p.field_value IS NOT NULL)",
+        WHERE s.archived=0 AND a.trashed_at IS NULL AND a.status <> 'submitted' AND (a.due_at IS NOT NULL OR p.field_value IS NOT NULL)",
         )
         .map_err(|_| "无法读取作业提醒时间")?;
     let records = query
@@ -244,13 +258,34 @@ fn schedule(
     } else {
         Vec::new()
     };
+    // macOS delivers queued notifications on its own. Only wake the app when
+    // there is another reminder waiting for a slot to become available.
+    let refill_at = refill_after(&future, Local::now().timestamp());
     future.truncate(PENDING_LIMIT);
     let json = std::ffi::CString::new(serde_json::to_vec(&future).map_err(|_| "无法生成通知内容")?)
         .map_err(|_| "通知内容格式无效")?;
     match unsafe { homeworkbook_reminders_update(json.as_ptr()) } {
-        0 => Ok(future.len()),
+        0 => {
+            set_refill(app, refill_at.or_else(|| {
+                (config.settings.enabled() && !granted).then_some(Duration::from_secs(900))
+            }));
+            Ok(future.len())
+        }
         _ => Err("系统通知安排失败，请检查系统通知设置后重试".into()),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn refill_after(future: &[Reminder], now: i64) -> Option<Duration> {
+    const REFILL_BATCH: usize = 8;
+    const SCHEDULING_MARGIN: i64 = 30;
+    let next = future.get(PENDING_LIMIT)?;
+    // Let several slots free up if the next unscheduled reminder is far enough away.
+    let released = future[..REFILL_BATCH].iter().rev()
+        .find(|item| item.timestamp < next.timestamp.saturating_sub(SCHEDULING_MARGIN))
+        .unwrap_or(&future[0]);
+    let seconds = released.timestamp - now + 1;
+    Some(Duration::from_secs(seconds.max(1) as u64))
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -311,11 +346,22 @@ fn schedule(
 
 fn reconcile(app: &AppHandle, inspect_permission: bool) -> Result<ReminderResult, String> {
     let _guard = REMINDERS_LOCK.lock().map_err(|_| "无法读取本机提醒状态")?;
+    let result = reconcile_locked(app, inspect_permission);
+    #[cfg(target_os = "macos")]
+    if result.is_err() {
+        set_refill(app, Some(Duration::from_secs(60)));
+    }
+    result
+}
+
+fn reconcile_locked(app: &AppHandle, inspect_permission: bool) -> Result<ReminderResult, String> {
     let path = config_path(app)?;
     let stored = load_config(&path)?;
     let is_missing = stored.is_none();
     let mut config = stored.unwrap_or_default();
     if is_missing && !inspect_permission {
+        #[cfg(target_os = "macos")]
+        set_refill(app, None);
         return Ok(ReminderResult {
             settings: config.settings,
             mode: "preview",
@@ -327,6 +373,8 @@ fn reconcile(app: &AppHandle, inspect_permission: bool) -> Result<ReminderResult
     let scheduled = if !is_missing && mode != "unavailable" {
         schedule(app, &path, &mut config, access == "granted")?
     } else {
+        #[cfg(target_os = "macos")]
+        set_refill(app, None);
         0
     };
     Ok(ReminderResult {
@@ -351,7 +399,12 @@ fn update_settings(app: &AppHandle, settings: ReminderSettings) -> Result<Remind
     let scheduled = if mode == "unavailable" {
         0
     } else {
-        schedule(app, &path, &mut config, access == "granted")?
+        let result = schedule(app, &path, &mut config, access == "granted");
+        #[cfg(target_os = "macos")]
+        if result.is_err() {
+            set_refill(app, Some(Duration::from_secs(60)));
+        }
+        result?
     };
     Ok(ReminderResult {
         settings: config.settings,
@@ -385,6 +438,7 @@ pub async fn save_assignment_reminders(
         .map_err(|_| "无法更新本机提醒")?
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn start_runtime(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -395,9 +449,52 @@ pub fn start_runtime(app: &AppHandle) {
     });
 }
 
+#[cfg(target_os = "macos")]
+pub fn start_runtime(app: &AppHandle) {
+    let (sender, mut refill) = tokio::sync::watch::channel(None);
+    app.manage(ReminderRefill(sender));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let next = *refill.borrow_and_update();
+            if let Some(when) = next {
+                match tokio::time::timeout_at(when, refill.changed()).await {
+                    Ok(Ok(())) => (),
+                    Ok(Err(_)) => break,
+                    Err(_) => {
+                        let _ = refresh_assignment_reminders(app.clone()).await;
+                    }
+                }
+            } else if refill.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_refills_when_a_notification_is_waiting_for_a_slot() {
+        let now = 1_000;
+        let future: Vec<_> = (0..=PENDING_LIMIT).map(|index| Reminder {
+            id: index.to_string(),
+            timestamp: 1_120 + index as i64,
+            body: String::new(),
+        }).collect();
+        assert_eq!(refill_after(&[], now), None);
+        assert_eq!(refill_after(&future[..PENDING_LIMIT], now), None);
+        assert_eq!(refill_after(&future, now), Some(Duration::from_secs(128)));
+        let clustered: Vec<_> = future.into_iter().map(|item| Reminder {
+            timestamp: 1_120,
+            ..item
+        }).collect();
+        assert_eq!(refill_after(&clustered, now), Some(Duration::from_secs(121)));
+        assert_eq!(refill_after(&clustered, 1_130), Some(Duration::from_secs(1)));
+    }
 
     #[test]
     fn rescheduling_preserves_identity_and_submitted_items_are_filtered() {

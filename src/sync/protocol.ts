@@ -13,6 +13,8 @@ export interface SyncMutation {
   entity_id: string
   /** Changed fields only; null is a deletion, never an implicit restore. */
   data: EntityData | null
+  /** An explicit permanent-delete action requires the current assignment to be in the bin. */
+  require_trashed?: true
 }
 export interface SyncOperation {
   operation_id: string

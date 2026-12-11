@@ -178,8 +178,7 @@ function configuredProviderOrder(store: EntityStore) {
 
 export async function desktopAiConfig(env: Env, store: EntityStore) {
   const providers = []
-  for (const row of store.snapshot().entities) {
-    if (row.entity_type !== 'provider') continue
+  for (const row of store.listLive(['provider'])) {
     const target = canonicalAiTarget(row.data?.kind, row.data?.base_url)
     if (!target || typeof row.data?.model !== 'string' || typeof row.data.name !== 'string') continue
     let status = { has_key: false, post_quantum: false }
@@ -398,7 +397,7 @@ export async function handleAi(request: Request, env: Env, store: EntityStore, d
     let total = 0
     for (const file of files) { if (!Number.isFinite(file.size) || file.size < 0 || file.size > MAX_FILE) fail('单个附件不能超过 20 MB'); total += file.size }
     if (total > MAX_TOTAL) fail('云端识别附件合计不能超过 20 MiB，请分批识别')
-    const courses = store.snapshot().entities.filter(row => row.entity_type === 'course' && row.data).map(row => ({ id: row.entity_id, name: String(row.data?.name || ''), code: String(row.data?.code || '') }))
+    const courses = store.listLive(['course']).map(row => ({ id: row.entity_id, name: String(row.data?.name || ''), code: String(row.data?.code || '') }))
     const prompt = userPrompt.replaceAll('{date}', today).replaceAll('{courses}', JSON.stringify(courses.map(({ name, code }) => ({ name, code })))).replaceAll('{content}', text)
     const maxDuration = files.some(file => file.type === 'pdf') ? 360000 : 120000
     const deadline = (desktop ? startedAt : Date.now()) + maxDuration

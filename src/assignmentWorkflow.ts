@@ -29,6 +29,9 @@ export type Activity =
 
 export interface Workflow { checkpoint: Checkpoint | null; activity: Activity[] }
 
+export type SharedCheckpoint = CheckpointInput & { saved_at: string }
+export type WorkflowAction = 'submission' | 'revision' | 'checkpoint' | 'shared-checkpoint'
+
 export function requirements(item: Assignment): Requirements {
   const { description, due_at, submission_notes, submission_url } = item
   return { description, due_at, submission_notes, submission_url, deadline_zone: deadlineZone(item) }

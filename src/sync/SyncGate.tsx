@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Activity, useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import type { PairRequest, PairResult } from './protocol'
@@ -6,6 +6,9 @@ import { SessionRequired, webSync } from './web'
 import { IdentityProviders } from './IdentityProviders'
 import { StartupScreen } from '../StartupScreen'
 import { authFeedback } from './authFeedback'
+import { OfflineView } from './OfflineView'
+import { clearOfflineSnapshot, offlineStorageKey, readOfflineSnapshot } from './offline'
+import type { OfflineSnapshot } from './offline'
 
 function connectionError(error: unknown) {
   if (error instanceof TypeError) return '无法连接个人云端，请检查网络后重试'
@@ -22,7 +25,53 @@ export function SyncGate({ children }: { children: ReactNode }) {
   const [bootstrap, setBootstrap] = useState(false)
   const [pair, setPair] = useState<PairRequest | null>(null)
   const [busy, setBusy] = useState(false)
-  const initialize = async () => { setError(''); try { await webSync.initialize(); setReady(true); setAuthorization(false) } catch (e) { if (e instanceof SessionRequired) setAuthorization(true); else setError(connectionError(e)) } }
+  const [cached, setCached] = useState<OfflineSnapshot | null>(null)
+  const [reconnecting, setReconnecting] = useState(false)
+  const offline = useRef(false)
+  const verified = useRef(false)
+  const attempt = useRef(0)
+
+  const showOffline = useCallback(() => {
+    if (import.meta.env.DEV) return false
+    const snapshot = readOfflineSnapshot()
+    if (!snapshot) return false
+    offline.current = true
+    setCached(snapshot)
+    return true
+  }, [])
+  const expire = useCallback(() => {
+    attempt.current++
+    verified.current = false
+    offline.current = false
+    clearOfflineSnapshot()
+    setCached(null)
+    setReconnecting(false)
+    setAuthorization(true)
+    setReady(false)
+  }, [])
+  const initialize = useCallback(async (manual = false) => {
+    if (!manual && !navigator.onLine && showOffline()) return
+    const current = ++attempt.current
+    setReconnecting(true)
+    setError('')
+    try {
+      if (verified.current) await webSync.refresh()
+      else await webSync.initialize()
+      if (current !== attempt.current) return
+      verified.current = true
+      offline.current = false
+      setCached(null)
+      setReady(true)
+      setAuthorization(false)
+    } catch (reason) {
+      if (current !== attempt.current) return
+      if (reason instanceof SessionRequired) expire()
+      else if (!(reason instanceof TypeError && showOffline())) setError(connectionError(reason))
+    } finally {
+      if (current === attempt.current) setReconnecting(false)
+    }
+  }, [expire, showOffline])
+
   useEffect(() => {
     if (isTauri()) return
     const address = new URL(window.location.href)
@@ -30,11 +79,33 @@ export function SyncGate({ children }: { children: ReactNode }) {
       for (const key of ['auth', 'auth_error', 'recovery', 'provider']) address.searchParams.delete(key)
       window.history.replaceState(window.history.state, '', address.href)
     }
-    void Promise.resolve().then(initialize)
-    const expired = () => { setAuthorization(true); setReady(false) }
-    window.addEventListener('homeworkbook:session-required', expired)
-    return () => window.removeEventListener('homeworkbook:session-required', expired)
-  }, [])
+    void Promise.resolve().then(() => initialize())
+    const disconnected = () => {
+      if (showOffline()) {
+        attempt.current++
+        setReconnecting(false)
+      }
+    }
+    const connected = () => { if (offline.current) void initialize() }
+    const storageChanged = (event: StorageEvent) => {
+      if ((!event.key || event.key === offlineStorageKey) && offline.current && !readOfflineSnapshot()) {
+        offline.current = false
+        setCached(null)
+        setReady(false)
+        setError('此设备的离线副本已清除')
+      }
+    }
+    window.addEventListener('homeworkbook:session-required', expire)
+    window.addEventListener('offline', disconnected)
+    window.addEventListener('online', connected)
+    window.addEventListener('storage', storageChanged)
+    return () => {
+      window.removeEventListener('homeworkbook:session-required', expire)
+      window.removeEventListener('offline', disconnected)
+      window.removeEventListener('online', connected)
+      window.removeEventListener('storage', storageChanged)
+    }
+  }, [expire, initialize, showOffline])
   useEffect(() => {
     if (!pair) return
     let alive = true
@@ -44,7 +115,7 @@ export function SyncGate({ children }: { children: ReactNode }) {
       if (result.state === 'expired') { setPair(null); setError('配对已过期，请重新申请') }
     }).catch(e => { if (alive) { setError(connectionError(e)); setPair(null) } }) }, 3000)
     return () => { alive = false; window.clearInterval(timer) }
-  }, [pair])
+  }, [pair, initialize])
   const connect = async () => {
     setBusy(true); setError('')
     try {
@@ -53,8 +124,17 @@ export function SyncGate({ children }: { children: ReactNode }) {
     } catch (e) { setError(connectionError(e)) } finally { setBusy(false) }
   }
   const notice = feedback ? <div className={`sync-auth-notice ${feedback.failed ? 'is-error' : ''}`} role={feedback.failed ? 'alert' : 'status'}><span>{feedback.message}</span><button type="button" aria-label="关闭提示" onClick={() => setFeedback(null)}>×</button></div> : null
-  if (ready && !authorization) return <>{notice}{children}</>
-  if (!authorization) return <>{notice}<StartupScreen error={error} onRetry={() => void initialize()} /></>
+  const offlineView = cached && !authorization ? <OfflineView snapshot={cached} reconnecting={reconnecting}
+    onRetry={() => void initialize(true)} onClear={() => {
+      clearOfflineSnapshot()
+      offline.current = false
+      setCached(null)
+      setReady(false)
+      setError('此设备的离线副本已清除')
+    }} /> : null
+  if (ready && !authorization) return <>{notice}{offlineView}<Activity mode={offlineView ? 'hidden' : 'visible'}>{children}</Activity></>
+  if (offlineView) return offlineView
+  if (!authorization) return <>{notice}<StartupScreen error={error} onRetry={() => void initialize(true)} /></>
   return <main className="sync-gate"><section className="settings-card sync-gate-card">
     <header className="sync-gate-heading"><span className="sync-gate-mark" aria-hidden="true">簿</span><div><h1>作业簿</h1><p>连接你的个人学习空间</p></div></header>
     {notice}

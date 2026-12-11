@@ -40,6 +40,8 @@ pub fn run() {
             // Returning an error from the Tauri setup hook aborts the application.
             let _ = initialize_app(app.handle());
             reminders::start_runtime(app.handle());
+            #[cfg(target_os = "macos")]
+            window::register_macos_lifecycle(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 if window::prepare_main_window(&window).is_err() {
                     let _ = window.show();
@@ -52,12 +54,14 @@ pub fn run() {
             drive::register_drive_files,
             sync::sync_recurring_action,
             sync::sync_status,
+            sync::sync_runtime_status,
             sync::sync_open_service_config_directory,
             sync::sync_pair_start,
             sync::sync_pair_poll,
             sync::sync_bootstrap,
             sync::sync_set_enabled,
             sync::sync_now,
+            sync::sync_now_automatic,
             sync::watch::sync_watch_start,
             sync::watch::sync_watch_stop,
             sync::sync_devices,
@@ -76,6 +80,9 @@ pub fn run() {
             db::assignment_file_history,
             assignment_workflow::read_assignment_workflow,
             assignment_workflow::save_assignment_checkpoint,
+            sync::checkpoints::read_shared_checkpoint,
+            sync::checkpoints::write_shared_checkpoint,
+            sync::checkpoints::delete_shared_checkpoint,
             assignment_workflow::inspect_assignment_submission,
             assignment_workflow::record_assignment_submission,
             assignment_workflow::apply_assignment_revision,
@@ -93,9 +100,14 @@ pub fn run() {
             db::set_semester_archived,
             db::save_course,
             db::save_assignment,
+            db::save_assignment_for_view,
             db::set_assignment_status,
             db::save_assignments_batch,
             db::delete_assignment,
+            db::list_trashed_assignments,
+            db::trash_assignment,
+            db::restore_trashed_assignment,
+            db::purge_trashed_assignment,
             db::save_settings,
             db::backup_database,
             db::preview_database_restore,
@@ -137,26 +149,11 @@ pub fn run() {
             modules::assignment_import::prompt_directory,
             modules::assignment_import::open_prompt_directory,
         ]);
-    #[cfg(target_os = "macos")]
-    let builder = builder.on_window_event(|window, event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            if window.label() == "main" {
-                api.prevent_close();
-                let _ = window.hide();
-            }
-        }
-    });
     builder
         .build(tauri::generate_context!())
         .expect("failed to start 作业簿")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = _event {
-                if let Some(window) = _app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
+            window::handle_macos_event(_app, &_event);
         });
 }

@@ -57,10 +57,6 @@
   .mobile-course-filter { flex: 0 1 43%; min-width: 0; max-width: 43%; height: 44px; padding: 0 25px 0 0; border: 0; background-color: transparent; font-size: 14px; font-weight: 650; color: var(--text); text-overflow: ellipsis; }
   .app-shell[data-view] .assignment-toolbar .search-field { width: auto; flex: 1; min-width: 0; height: 44px; border: 0; border-radius: 10px; background: var(--surface-2); padding: 0 11px; }
   .app-shell[data-view] .assignment-toolbar input { font-size: 16px; }
-  .app-shell[data-view] .filter-tabs { gap: 18px; scrollbar-width: none; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
-  .app-shell[data-view] .filter-tabs::-webkit-scrollbar { display: none; }
-  .app-shell[data-view] .filter-tabs button { flex: none; padding: 12px 0 11px; min-height: 44px; font-size: 14px; font-weight: 500; }
-  .app-shell[data-view] .filter-tabs button.active { font-weight: 700; }
   .mobile-bottom-nav {
     position: fixed; z-index: 15; bottom: max(12px, var(--mobile-safe-bottom));
     left: 50%; right: auto; transform: translateX(-50%);
@@ -100,8 +96,6 @@
   .mobile-detail-screen .detail-icon { display: none; }
   .mobile-detail-screen .detail-title h2 { font-size: 24px; line-height: 1.4; margin-bottom: 8px; }
   .mobile-detail-screen .detail-title p { font-size: 14px; line-height: 1.5; }
-  .mobile-detail-screen .detail-actions { justify-content: flex-start; gap: 8px; }
-  .mobile-detail-screen .detail-actions > .status-select { height: 44px; min-height: 44px; font-size: 16px; max-width: 150px; }
   .mobile-detail-screen .detail-columns { display: grid; grid-template-columns: 1fr; }
   .mobile-detail-screen .detail-column { padding: 22px 0; border-top: 1px solid var(--border); border-left: 0; }
   .mobile-detail-screen .detail-column h3,.mobile-detail-screen .detail-notes h3 { font-size: 16px; margin-bottom: 17px; }
@@ -120,8 +114,4 @@
   .mobile-summary > span { gap: 4px; font-size: 11px; }
   .mobile-summary > span + span { padding-left: 10px; }
   .mobile-summary strong { font-size: 21px; }
-}
-@media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
-  .app-shell[data-view] .mobile-filter-more.is-filtered { display: flex; gap: 5px; width: auto; color: var(--blue); font-size: 12px; white-space: nowrap; }
-  .app-shell[data-view] .mobile-filter-more.is-filtered svg { width: 16px; }
 }

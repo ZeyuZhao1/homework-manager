@@ -1,7 +1,19 @@
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
 
 static NSString *const reminderPrefix = @"homeworkbook.assignment-reminder.";
+
+void homeworkbook_observe_macos_reminder_changes(void (*refresh)(void)) {
+    void (^reschedule)(NSNotification *) = ^(NSNotification *notification) {
+        (void)notification;
+        refresh();
+    };
+    for (NSNotificationName name in @[NSSystemTimeZoneDidChangeNotification, NSSystemClockDidChangeNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:reschedule];
+    }
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidWakeNotification
+        object:nil queue:nil usingBlock:reschedule];
+}
 
 @interface HomeworkReminderDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end

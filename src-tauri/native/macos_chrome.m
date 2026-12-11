@@ -6,6 +6,9 @@
 #error "Homeworkbook macOS chrome requires the macOS 26 SDK or newer; deployment target remains macOS 11.0."
 #endif
 
+static NSRect closedWindowFrame;
+static BOOL closedSidebarCollapsed;
+
 bool homeworkbook_place_macos_window(void *windowPointer) {
     if (![NSThread isMainThread] || !windowPointer) return false;
     NSWindow *window = (__bridge NSWindow *)windowPointer;
@@ -28,6 +31,12 @@ bool homeworkbook_place_macos_window(void *windowPointer) {
     if (width < 1 || height < 1) return false;
     NSRect frame = NSMakeRect(round(NSMidX(area) - width / 2), round(NSMidY(area) - height / 2), width, height);
     window.minSize = NSMakeSize(MIN(710.0, width), MIN(500.0, height));
+    for (NSScreen *screen in NSScreen.screens) {
+        if (!NSIsEmptyRect(closedWindowFrame) && NSContainsRect(screen.visibleFrame, closedWindowFrame)) {
+            frame = closedWindowFrame;
+            break;
+        }
+    }
     [window setFrame:frame display:NO];
     return true;
 }
@@ -124,7 +133,6 @@ static NSView *HBButtonSurface(NSButton *button) {
 @property(nonatomic, strong) NSToolbarItem *addItem;
 @property(nonatomic, strong) NSMenuToolbarItem *filterItem;
 @property(nonatomic, strong) NSMenuToolbarItem *toolsItem;
-@property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, copy) NSDictionary *assignmentFilter;
 @property(nonatomic, copy) NSArray<NSDictionary *> *tools;
 @property(nonatomic, copy) NSString *theme;
@@ -136,12 +144,50 @@ static NSView *HBButtonSurface(NSButton *button) {
 @property(nonatomic, assign) BOOL canAdd;
 @property(nonatomic, assign) BOOL showPlans;
 @property(nonatomic, assign) BOOL pendingSearchFocus;
+@property(nonatomic, assign) BOOL pendingClose;
+@property(nonatomic, assign) BOOL hidden;
+@property(nonatomic, assign) BOOL reportedVisibility;
+@property(nonatomic, strong) NSTimer *occlusionTimer;
 @property(nonatomic, copy) NSString *activeView;
+@property(nonatomic, copy) NSString *activeCourse;
 @property(nonatomic, strong) NSNumber *lastReset;
 - (instancetype)initWithWindow:(NSWindow *)window webview:(WKWebView *)webview;
 - (NSMenu *)courseMenuForRow:(NSInteger)row;
 - (void)apply:(NSDictionary *)state;
+- (void)send:(NSString *)action value:(NSString *)value;
+- (void)focusSearch;
+- (void)reportVisibility:(NSNotification *)notification;
+- (void)applyWorkspaceHidden:(BOOL)hidden;
 @end
+
+@interface HBApplicationMenus : NSObject <NSMenuItemValidation>
+@property(nonatomic, weak) HBChrome *chrome;
+@property(nonatomic, strong) NSStatusItem *statusItem;
+@property(nonatomic, copy) NSString *pendingAction;
+@property(nonatomic, copy) NSString *pendingValue;
+@property(nonatomic, assign) BOOL canAdd;
+@property(nonatomic, assign) BOOL hasSemesters;
+@property(nonatomic, assign) BOOL showPlans;
+- (void)installStatusMenu;
+- (void)installApplicationMenus;
+- (void)applyChrome:(HBChrome *)chrome;
+@end
+
+static HBApplicationMenus *applicationMenus;
+static char chromeAssociationKey;
+static void (*reopenMainWindow)(void);
+static void (*finishMainWindowClose)(bool);
+static void (*workspaceVisibilityChanged)(bool);
+
+void homeworkbook_register_macos_window_lifecycle(void (*reopen)(void), void (*finishClose)(bool),
+                                                  void (*visibilityChanged)(bool)) {
+    reopenMainWindow = reopen;
+    finishMainWindowClose = finishClose;
+    workspaceVisibilityChanged = visibilityChanged;
+    applicationMenus = [HBApplicationMenus new];
+    [applicationMenus installStatusMenu];
+    [applicationMenus installApplicationMenus];
+}
 
 @implementation HBChrome
 - (void)send:(NSString *)action value:(NSString *)value {
@@ -262,146 +308,56 @@ static NSView *HBButtonSurface(NSButton *button) {
     window.minSize = minimum;
     [window setFrame:frame display:YES];
     [window makeFirstResponder:webview];
-    [self installStatusMenu];
-    [self installApplicationMenus];
+    if (closedSidebarCollapsed) sideItem.collapsed = YES;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[NSWindowDidChangeOcclusionStateNotification,
+                                      NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification]) {
+        [center addObserver:self selector:@selector(reportVisibility:) name:name object:window];
+    }
+    for (NSNotificationName name in @[NSApplicationDidHideNotification, NSApplicationDidUnhideNotification]) {
+        [center addObserver:self selector:@selector(reportVisibility:) name:name object:NSApp];
+    }
     return self;
 }
-- (NSMenuItem *)menuItem:(NSString *)title action:(SEL)action {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
-    item.target = self;
-    return item;
-}
-- (void)installStatusMenu {
-    self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    NSStatusBarButton *button = self.statusItem.button;
-    button.image = [NSImage imageWithSystemSymbolName:@"checklist" accessibilityDescription:@"作业簿"];
-    button.image.template = YES;
-    button.toolTip = @"作业簿";
-    if (!button.image) button.title = @"作业簿";
-
-    NSMenu *menu = [NSMenu new];
-    [menu addItem:[self menuItem:@"显示作业簿" action:@selector(showMainWindow:)]];
-    [menu addItem:NSMenuItem.separatorItem];
-    for (NSArray<NSString *> *destination in @[@[@"待办", @"overview"], @[@"作业", @"all"], @[@"文件", @"files"]]) {
-        NSMenuItem *item = [self menuItem:destination[0] action:@selector(navigateFromMenu:)];
-        item.representedObject = destination[1];
-        [menu addItem:item];
-    }
-    [menu addItem:NSMenuItem.separatorItem];
-    [menu addItem:[self menuItem:@"新建作业…" action:@selector(quickAddAssignment:)]];
-    [menu addItem:[self menuItem:@"查找作业…" action:@selector(findAssignments:)]];
-    [menu addItem:[self menuItem:@"设置…" action:@selector(openSettings:)]];
-    [menu addItem:NSMenuItem.separatorItem];
-    [menu addItem:[self menuItem:@"隐藏窗口" action:@selector(hideMainWindow:)]];
-    NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出作业簿" action:@selector(terminate:) keyEquivalent:@""];
-    quit.target = NSApp;
-    [menu addItem:quit];
-    self.statusItem.menu = menu;
-
-    self.statusItem.visible = ![NSUserDefaults.standardUserDefaults boolForKey:@"HideHomeworkbookStatusItem"];
-}
-- (NSMenuItem *)menuItem:(NSString *)title action:(SEL)action key:(NSString *)key {
-    NSMenuItem *item = [self menuItem:title action:action];
-    item.keyEquivalent = key;
-    item.keyEquivalentModifierMask = NSEventModifierFlagCommand;
-    return item;
-}
-- (void)installApplicationMenus {
-    NSMenu *mainMenu = NSApp.mainMenu;
-    NSMenu *appMenu = mainMenu.itemArray.firstObject.submenu;
-    if (!appMenu) return;
-
-    NSMenuItem *settings = [self menuItem:@"设置…" action:@selector(openSettings:) key:@","];
-    NSMenuItem *status = [self menuItem:@"在菜单栏显示作业簿" action:@selector(toggleStatusItem:)];
-    status.state = self.statusItem.visible ? NSControlStateValueOn : NSControlStateValueOff;
-    NSInteger firstCommand = MIN(1, appMenu.numberOfItems);
-    [appMenu insertItem:settings atIndex:firstCommand];
-    [appMenu insertItem:status atIndex:firstCommand + 1];
-
-    NSDictionary *titles = @{@"File":@"文件", @"Edit":@"编辑", @"View":@"显示", @"Window":@"窗口", @"Help":@"帮助"};
-    for (NSMenuItem *topItem in mainMenu.itemArray) {
-        NSString *originalTitle = topItem.title;
-        NSMenu *menu = topItem.submenu;
-        if (!menu || !titles[originalTitle]) continue;
-        topItem.title = titles[originalTitle];
-        menu.title = topItem.title;
-        if ([originalTitle isEqualToString:@"File"]) {
-            NSMenuItem *assignment = [self menuItem:@"新建作业…" action:@selector(quickAddAssignment:) key:@"n"];
-            NSMenuItem *course = [self menuItem:@"添加课程…" action:@selector(addCourseFromMenu:) key:@"n"];
-            course.keyEquivalentModifierMask |= NSEventModifierFlagShift;
-            [menu insertItem:assignment atIndex:0];
-            [menu insertItem:course atIndex:1];
-            [menu insertItem:NSMenuItem.separatorItem atIndex:2];
-        } else if ([originalTitle isEqualToString:@"Edit"]) {
-            [menu addItem:NSMenuItem.separatorItem];
-            [menu addItem:[self menuItem:@"查找作业…" action:@selector(findAssignments:) key:@"f"]];
-        } else if ([originalTitle isEqualToString:@"View"]) {
-            NSArray<NSArray<NSString *> *> *destinations = @[
-                @[@"待办", @"overview", @"1"], @[@"作业", @"all", @"2"],
-                @[@"文件", @"files", @"3"], @[@"周期计划", @"plans", @"4"],
-            ];
-            for (NSArray<NSString *> *destination in destinations.reverseObjectEnumerator) {
-                NSMenuItem *item = [self menuItem:destination[0] action:@selector(navigateFromMenu:) key:destination[2]];
-                item.representedObject = destination[1];
-                [menu insertItem:item atIndex:0];
-            }
-            [menu insertItem:NSMenuItem.separatorItem atIndex:destinations.count];
-            NSMenuItem *sidebar = [self menuItem:@"隐藏侧边栏" action:@selector(toggleSidebarFromMenu:) key:@"s"];
-            sidebar.keyEquivalentModifierMask |= NSEventModifierFlagControl;
-            [menu insertItem:sidebar atIndex:destinations.count + 1];
-
-            NSMenuItem *appearance = [self menuItem:@"外观" action:nil];
-            appearance.submenu = [self appearanceMenu];
-            [menu insertItem:appearance atIndex:destinations.count + 2];
-            [menu insertItem:NSMenuItem.separatorItem atIndex:destinations.count + 3];
-        } else if ([originalTitle isEqualToString:@"Window"]) {
-            [menu insertItem:[self menuItem:@"显示作业簿" action:@selector(showMainWindow:)] atIndex:0];
-            [menu insertItem:NSMenuItem.separatorItem atIndex:1];
+- (void)reportVisibility:(NSNotification *)notification {
+    (void)notification;
+    NSWindow *window = self.window;
+    if (!window) return;
+    BOOL hidden = NSApp.hidden || !window.isVisible || window.isMiniaturized;
+    if (!hidden && (window.occlusionState & NSWindowOcclusionStateVisible) == 0) {
+        if (!self.occlusionTimer && !self.hidden) {
+            // Ignore transient occlusion during window and Space animations.
+            __weak HBChrome *weakSelf = self;
+            self.occlusionTimer = [NSTimer scheduledTimerWithTimeInterval:5 repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                HBChrome *chrome = weakSelf;
+                chrome.occlusionTimer = nil;
+                NSWindow *window = chrome.window;
+                if (window && (window.occlusionState & NSWindowOcclusionStateVisible) == 0) {
+                    [chrome applyWorkspaceHidden:YES];
+                }
+            }];
         }
+        return;
     }
+    [self.occlusionTimer invalidate];
+    self.occlusionTimer = nil;
+    [self applyWorkspaceHidden:hidden];
 }
-- (BOOL)validateMenuItem:(NSMenuItem *)item {
-    SEL action = item.action;
-    if (action == @selector(quickAddAssignment:)) return !self.blocked && self.canAdd;
-    if (action == @selector(addCourseFromMenu:)) return !self.blocked && self.semesterData.count > 0;
-    if (action == @selector(navigateFromMenu:)) {
-        NSString *destination = item.representedObject;
-        BOOL matchingCourseView = [destination isEqual:@"all"] && [self.activeView isEqual:@"course"];
-        item.state = [destination isEqual:self.activeView] || matchingCourseView ? NSControlStateValueOn : NSControlStateValueOff;
-        return !self.blocked && (![destination isEqual:@"plans"] || self.showPlans);
-    }
-    if (action == @selector(selectThemeFromMenu:)) {
-        item.state = [item.representedObject isEqual:self.theme] ? NSControlStateValueOn : NSControlStateValueOff;
-        return !self.blocked;
-    }
-    if (action == @selector(toggleSidebarFromMenu:)) {
-        item.title = self.split.splitViewItems.firstObject.isCollapsed ? @"显示侧边栏" : @"隐藏侧边栏";
-        return !self.blocked;
-    }
-    if (action == @selector(openSettings:) || action == @selector(findAssignments:)) return !self.blocked;
-    if (action == @selector(hideMainWindow:)) return self.window.isVisible && !self.window.isMiniaturized;
-    if (action == @selector(editCourseFromMenu:)) return !self.blocked;
-    return YES;
+- (void)applyWorkspaceHidden:(BOOL)hidden {
+    if (self.reportedVisibility && self.hidden == hidden) return;
+    self.reportedVisibility = YES;
+    self.hidden = hidden;
+    workspaceVisibilityChanged(!hidden);
+    NSString *script = hidden
+        ? @"document.documentElement.dataset.macosWindowHidden = 'true'; window.dispatchEvent(new Event('homeworkbook:macos-window-visibility'))"
+        : @"delete document.documentElement.dataset.macosWindowHidden; window.dispatchEvent(new Event('homeworkbook:macos-window-visibility'))";
+    [self.webview evaluateJavaScript:script completionHandler:nil];
 }
-- (void)navigateFromMenu:(NSMenuItem *)item {
-    [self showMainWindow:item];
-    [self send:@"view" value:item.representedObject];
+- (void)dealloc {
+    [self.occlusionTimer invalidate];
 }
-- (void)selectThemeFromMenu:(NSMenuItem *)item {
-    [self send:@"set-theme" value:item.representedObject];
-}
-- (void)toggleSidebarFromMenu:(NSMenuItem *)item {
-    if (self.blocked) return;
-    [self showMainWindow:item];
-    [self.split toggleSidebar:item];
-}
-- (void)addCourseFromMenu:(NSMenuItem *)item {
-    [self showMainWindow:item];
-    [self send:@"add-course" value:@""];
-}
-- (void)findAssignments:(NSMenuItem *)item {
-    if (self.blocked) return;
-    [self showMainWindow:item];
+- (void)focusSearch {
     if (self.showSearch) {
         [self.searchItem beginSearchInteraction];
     } else {
@@ -409,26 +365,12 @@ static NSView *HBButtonSurface(NSButton *button) {
         [self send:@"view" value:@"all"];
     }
 }
-- (void)toggleStatusItem:(NSMenuItem *)item {
-    self.statusItem.visible = !self.statusItem.visible;
-    item.state = self.statusItem.visible ? NSControlStateValueOn : NSControlStateValueOff;
-    [NSUserDefaults.standardUserDefaults setBool:!self.statusItem.visible forKey:@"HideHomeworkbookStatusItem"];
+- (void)selectThemeFromMenu:(NSMenuItem *)item {
+    [self send:@"set-theme" value:item.representedObject];
 }
-- (void)showMainWindow:(id)sender {
-    (void)sender;
-    if (self.window.miniaturized) [self.window deminiaturize:nil];
-    [self.window makeKeyAndOrderFront:nil];
-    if (@available(macOS 14.0, *)) [NSApp activate];
-    else [NSApp activateIgnoringOtherApps:YES];
-}
-- (void)hideMainWindow:(id)sender { (void)sender; [self.window orderOut:nil]; }
-- (void)quickAddAssignment:(id)sender {
-    [self showMainWindow:sender];
-    [self send:@"quick-add-assignment" value:@""];
-}
-- (void)openSettings:(id)sender {
-    [self showMainWindow:sender];
-    [self send:@"view" value:@"settings"];
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    (void)item;
+    return !self.blocked;
 }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
     return [[self toolbarDefaultItemIdentifiers:toolbar] arrayByAddingObjectsFromArray:@[HBFilter, HBTools, HBAdd, HBSearch]];
@@ -492,7 +434,8 @@ static NSView *HBButtonSurface(NSButton *button) {
     NSDictionary *course = self.rows[(NSUInteger)row];
     if (![course[@"action"] isEqual:@"course"]) return nil;
     NSMenu *menu = [NSMenu new];
-    NSMenuItem *edit = [self menuItem:@"编辑课程…" action:@selector(editCourseFromMenu:)];
+    NSMenuItem *edit = [[NSMenuItem alloc] initWithTitle:@"编辑课程…" action:@selector(editCourseFromMenu:) keyEquivalent:@""];
+    edit.target = self;
     edit.representedObject = course[@"value"];
     edit.image = [NSImage imageWithSystemSymbolName:@"pencil" accessibilityDescription:nil];
     [menu addItem:edit];
@@ -623,6 +566,7 @@ static NSView *HBButtonSurface(NSButton *button) {
     self.canAdd = [state[@"canAddAssignment"] boolValue];
     self.showPlans = [state[@"showPlans"] boolValue];
     self.activeView = state[@"view"];
+    self.activeCourse = state[@"courseId"];
     NSArray *semesters = state[@"semesters"];
     if (![self.semesterData isEqualToArray:semesters]) {
         self.semesterData = semesters;
@@ -750,6 +694,230 @@ static NSView *HBButtonSurface(NSButton *button) {
 }
 @end
 
+@implementation HBApplicationMenus
+- (NSMenuItem *)menuItem:(NSString *)title action:(SEL)action {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+    item.target = self;
+    return item;
+}
+- (void)installStatusMenu {
+    self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *button = self.statusItem.button;
+    button.image = [NSImage imageWithSystemSymbolName:@"checklist" accessibilityDescription:@"作业簿"];
+    button.image.template = YES;
+    button.toolTip = @"作业簿";
+    if (!button.image) button.title = @"作业簿";
+
+    NSMenu *menu = [NSMenu new];
+    [menu addItem:[self menuItem:@"显示作业簿" action:@selector(showMainWindow:)]];
+    [menu addItem:NSMenuItem.separatorItem];
+    for (NSArray<NSString *> *destination in @[@[@"待办", @"overview"], @[@"作业", @"all"], @[@"文件", @"files"]]) {
+        NSMenuItem *item = [self menuItem:destination[0] action:@selector(navigateFromMenu:)];
+        item.representedObject = destination[1];
+        [menu addItem:item];
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItem:[self menuItem:@"新建作业…" action:@selector(quickAddAssignment:)]];
+    [menu addItem:[self menuItem:@"查找作业…" action:@selector(findAssignments:)]];
+    [menu addItem:[self menuItem:@"设置…" action:@selector(openSettings:)]];
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItem:[self menuItem:@"隐藏窗口" action:@selector(hideMainWindow:)]];
+    NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出作业簿" action:@selector(terminate:) keyEquivalent:@""];
+    quit.target = NSApp;
+    [menu addItem:quit];
+    self.statusItem.menu = menu;
+
+    self.statusItem.visible = ![NSUserDefaults.standardUserDefaults boolForKey:@"HideHomeworkbookStatusItem"];
+}
+- (NSMenuItem *)menuItem:(NSString *)title action:(SEL)action key:(NSString *)key {
+    NSMenuItem *item = [self menuItem:title action:action];
+    item.keyEquivalent = key;
+    item.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    return item;
+}
+- (void)installApplicationMenus {
+    NSMenu *mainMenu = NSApp.mainMenu;
+    NSMenu *appMenu = mainMenu.itemArray.firstObject.submenu;
+    if (!appMenu) return;
+
+    NSMenuItem *settings = [self menuItem:@"设置…" action:@selector(openSettings:) key:@","];
+    NSMenuItem *status = [self menuItem:@"在菜单栏显示作业簿" action:@selector(toggleStatusItem:)];
+    status.state = self.statusItem.visible ? NSControlStateValueOn : NSControlStateValueOff;
+    NSInteger firstCommand = MIN(1, appMenu.numberOfItems);
+    [appMenu insertItem:settings atIndex:firstCommand];
+    [appMenu insertItem:status atIndex:firstCommand + 1];
+
+    NSDictionary *titles = @{@"File":@"文件", @"Edit":@"编辑", @"View":@"显示", @"Window":@"窗口", @"Help":@"帮助"};
+    for (NSMenuItem *topItem in mainMenu.itemArray) {
+        NSString *originalTitle = topItem.title;
+        NSMenu *menu = topItem.submenu;
+        if (!menu || !titles[originalTitle]) continue;
+        topItem.title = titles[originalTitle];
+        menu.title = topItem.title;
+        if ([originalTitle isEqualToString:@"File"]) {
+            NSMenuItem *assignment = [self menuItem:@"新建作业…" action:@selector(quickAddAssignment:) key:@"n"];
+            NSMenuItem *course = [self menuItem:@"添加课程…" action:@selector(addCourseFromMenu:) key:@"n"];
+            course.keyEquivalentModifierMask |= NSEventModifierFlagShift;
+            [menu insertItem:assignment atIndex:0];
+            [menu insertItem:course atIndex:1];
+            [menu insertItem:NSMenuItem.separatorItem atIndex:2];
+        } else if ([originalTitle isEqualToString:@"Edit"]) {
+            [menu addItem:NSMenuItem.separatorItem];
+            [menu addItem:[self menuItem:@"查找作业…" action:@selector(findAssignments:) key:@"f"]];
+        } else if ([originalTitle isEqualToString:@"View"]) {
+            NSArray<NSArray<NSString *> *> *destinations = @[
+                @[@"待办", @"overview", @"1"], @[@"作业", @"all", @"2"],
+                @[@"文件", @"files", @"3"], @[@"周期计划", @"plans", @"4"],
+            ];
+            for (NSArray<NSString *> *destination in destinations.reverseObjectEnumerator) {
+                NSMenuItem *item = [self menuItem:destination[0] action:@selector(navigateFromMenu:) key:destination[2]];
+                item.representedObject = destination[1];
+                [menu insertItem:item atIndex:0];
+            }
+            [menu insertItem:NSMenuItem.separatorItem atIndex:destinations.count];
+            NSMenuItem *sidebar = [self menuItem:@"隐藏侧边栏" action:@selector(toggleSidebarFromMenu:) key:@"s"];
+            sidebar.keyEquivalentModifierMask |= NSEventModifierFlagControl;
+            [menu insertItem:sidebar atIndex:destinations.count + 1];
+
+            NSMenuItem *appearance = [self menuItem:@"外观" action:nil];
+            NSMenu *themes = [NSMenu new];
+            for (NSArray<NSString *> *choice in @[@[@"跟随系统", @"system"], @[@"浅色", @"light"], @[@"深色", @"dark"]]) {
+                NSMenuItem *theme = [self menuItem:choice[0] action:@selector(selectThemeFromMenu:)];
+                theme.representedObject = choice[1];
+                [themes addItem:theme];
+            }
+            appearance.submenu = themes;
+            [menu insertItem:appearance atIndex:destinations.count + 2];
+            [menu insertItem:NSMenuItem.separatorItem atIndex:destinations.count + 3];
+        } else if ([originalTitle isEqualToString:@"Window"]) {
+            [menu insertItem:[self menuItem:@"显示作业簿" action:@selector(showMainWindow:)] atIndex:0];
+            [menu insertItem:NSMenuItem.separatorItem atIndex:1];
+        }
+    }
+}
+- (void)applyChrome:(HBChrome *)chrome {
+    self.chrome = chrome;
+    self.canAdd = chrome.canAdd;
+    self.hasSemesters = chrome.semesterData.count > 0;
+    self.showPlans = chrome.showPlans;
+    if (!self.pendingAction) return;
+
+    NSString *action = self.pendingAction;
+    NSString *value = self.pendingValue;
+    self.pendingAction = nil;
+    self.pendingValue = nil;
+    [self perform:action value:value];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    HBChrome *chrome = self.chrome;
+    SEL action = item.action;
+    if (action == @selector(quickAddAssignment:)) return !chrome.blocked && self.canAdd;
+    if (action == @selector(addCourseFromMenu:)) return !chrome.blocked && self.hasSemesters;
+    if (action == @selector(navigateFromMenu:)) {
+        NSString *destination = item.representedObject;
+        BOOL matchingCourseView = [destination isEqual:@"all"] && [chrome.activeView isEqual:@"course"];
+        item.state = [destination isEqual:chrome.activeView] || matchingCourseView ? NSControlStateValueOn : NSControlStateValueOff;
+        return !chrome.blocked && (![destination isEqual:@"plans"] || self.showPlans);
+    }
+    if (action == @selector(selectThemeFromMenu:)) {
+        item.state = [item.representedObject isEqual:chrome.theme] ? NSControlStateValueOn : NSControlStateValueOff;
+        return !chrome.blocked;
+    }
+    if (action == @selector(toggleSidebarFromMenu:)) {
+        item.title = chrome.split.splitViewItems.firstObject.isCollapsed ? @"显示侧边栏" : @"隐藏侧边栏";
+        return !chrome.blocked;
+    }
+    if (action == @selector(openSettings:) || action == @selector(findAssignments:)) return !chrome.blocked;
+    if (action == @selector(hideMainWindow:)) return chrome.window.isVisible && !chrome.window.isMiniaturized;
+    return YES;
+}
+- (void)showMainWindow:(id)sender {
+    (void)sender;
+    NSWindow *window = self.chrome.window;
+    if (!window) {
+        reopenMainWindow();
+        return;
+    }
+    if (window.miniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    [self.chrome reportVisibility:nil];
+    if (@available(macOS 14.0, *)) [NSApp activate];
+    else [NSApp activateIgnoringOtherApps:YES];
+}
+- (void)perform:(NSString *)action value:(NSString *)value {
+    HBChrome *chrome = self.chrome;
+    if (chrome.blocked) return;
+    if (!chrome) {
+        self.pendingAction = action;
+        self.pendingValue = value;
+        [self showMainWindow:nil];
+        return;
+    }
+    [self showMainWindow:nil];
+    if ([action isEqualToString:@"find"]) [chrome focusSearch];
+    else if ([action isEqualToString:@"toggle-sidebar"]) [chrome.split toggleSidebar:nil];
+    else [chrome send:action value:value];
+}
+- (void)navigateFromMenu:(NSMenuItem *)item { [self perform:@"view" value:item.representedObject]; }
+- (void)selectThemeFromMenu:(NSMenuItem *)item { [self perform:@"set-theme" value:item.representedObject]; }
+- (void)toggleSidebarFromMenu:(id)sender { (void)sender; [self perform:@"toggle-sidebar" value:@""]; }
+- (void)addCourseFromMenu:(id)sender { (void)sender; [self perform:@"add-course" value:@""]; }
+- (void)findAssignments:(id)sender { (void)sender; [self perform:@"find" value:@""]; }
+- (void)quickAddAssignment:(id)sender { (void)sender; [self perform:@"quick-add-assignment" value:@""]; }
+- (void)openSettings:(id)sender { (void)sender; [self perform:@"view" value:@"settings"]; }
+- (void)hideMainWindow:(id)sender {
+    (void)sender;
+    [self.chrome.window orderOut:nil];
+    [self.chrome reportVisibility:nil];
+}
+- (void)toggleStatusItem:(NSMenuItem *)item {
+    self.statusItem.visible = !self.statusItem.visible;
+    item.state = self.statusItem.visible ? NSControlStateValueOn : NSControlStateValueOff;
+    [NSUserDefaults.standardUserDefaults setBool:!self.statusItem.visible forKey:@"HideHomeworkbookStatusItem"];
+}
+@end
+
+void homeworkbook_request_macos_window_close(void *windowPointer) {
+    NSWindow *window = (__bridge NSWindow *)windowPointer;
+    HBChrome *chrome = objc_getAssociatedObject(window, &chromeAssociationKey);
+    if (chrome.pendingClose) return;
+    if (window.attachedSheet) return;
+
+    if (!chrome.webview) {
+        closedWindowFrame = window.frame;
+        finishMainWindowClose(true);
+        return;
+    }
+
+    chrome.pendingClose = YES;
+    __weak HBChrome *weakChrome = chrome;
+    // Check the live DOM too, so an editor just opened can't race React's
+    // asynchronous native toolbar update.
+    NSString *guard = @"!!document.querySelector('[aria-modal=\"true\"]:not([hidden]), [data-keep-macos-window]')";
+    [chrome.webview evaluateJavaScript:guard completionHandler:^(id result, NSError *error) {
+        HBChrome *current = weakChrome;
+        if (!current.window) return;
+        current.pendingClose = NO;
+        if (current.window.attachedSheet) return;
+
+        BOOL keep = error ? current.blocked : [result isEqual:@YES];
+        if (!keep) {
+            if (!current.window.isZoomed && (current.window.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+                closedWindowFrame = current.window.frame;
+            }
+            closedSidebarCollapsed = current.split.splitViewItems.firstObject.isCollapsed;
+            // Keep the last destination in process memory. A menu command
+            // selected after closing can replace it before the UI loads.
+            BOOL courseView = [current.activeView isEqualToString:@"course"];
+            applicationMenus.pendingAction = courseView ? @"course" : @"view";
+            applicationMenus.pendingValue = courseView ? current.activeCourse : current.activeView;
+            applicationMenus.chrome = nil;
+        }
+        finishMainWindowClose(!keep);
+        if (keep) [current reportVisibility:nil];
+    }];
+}
+
 bool homeworkbook_update_macos_chrome(void *windowPointer, void *webviewPointer, const char *json) {
     if (![NSThread isMainThread] || !windowPointer || !webviewPointer || !json) return false;
     NSWindow *window = (__bridge NSWindow *)windowPointer;
@@ -757,14 +925,15 @@ bool homeworkbook_update_macos_chrome(void *windowPointer, void *webviewPointer,
     NSData *data = [NSData dataWithBytes:json length:strlen(json)];
     id state = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![state isKindOfClass:NSDictionary.class]) return false;
-    static char associationKey;
-    HBChrome *chrome = objc_getAssociatedObject(window, &associationKey);
+    HBChrome *chrome = objc_getAssociatedObject(window, &chromeAssociationKey);
     if (!chrome) {
         chrome = [[HBChrome alloc] initWithWindow:window webview:webview];
         if (!chrome) return false;
-        objc_setAssociatedObject(window, &associationKey, chrome, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(window, &chromeAssociationKey, chrome, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     [chrome apply:state];
+    [chrome reportVisibility:nil];
+    [applicationMenus applyChrome:chrome];
     return true;
 }
 

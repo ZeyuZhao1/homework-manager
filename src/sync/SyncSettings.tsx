@@ -1,3 +1,4 @@
+import { clearOfflineSnapshot } from './offline'
 import { useEffect, useState } from 'react'
 import { ChevronDown, Laptop, RefreshCw } from 'lucide-react'
 import { service } from '../service'
@@ -6,6 +7,7 @@ import { desktopSync } from './desktop'
 import type { DesktopSyncStatus } from './desktop'
 import { webSync } from './web'
 import { IdentityProviders } from './IdentityProviders'
+import { macosWorkspaceVisibility, workspaceIsVisible } from '../workspaceVisibility'
 
 const entityLabels: Record<string, string> = {
   semester: '学期', course: '课程', assignment: '作业', file: '附件', link: '作业文件关联',
@@ -42,14 +44,47 @@ export function SyncSettings() {
   useEffect(() => {
     if (!pair) return
     let live = true
-    const timer = window.setInterval(() => { void desktopSync.poll().then(result => { if (!live) return; if (result.state === 'approved') { setPair(null); void load(); setMessage('配对成功；请确认后开启同步') } else if (result.state === 'expired') { setPair(null); setFailed(true); setMessage('配对已过期，请重新申请') } }).catch(e => { if (live) { setPair(null); setFailed(true); setMessage(e.message) } }) }, 3000)
-    return () => { live = false; window.clearInterval(timer) }
+    let pending = false
+    let timer: number | undefined
+    const poll = async () => {
+      if (pending || (service.isMacDesktop && !workspaceIsVisible())) return
+      pending = true
+      try {
+        const result = await desktopSync.poll()
+        if (!live) return
+        if (result.state === 'approved') {
+          setPair(null); void load(); setMessage('配对成功；请确认后开启同步')
+        } else if (result.state === 'expired') {
+          setPair(null); setFailed(true); setMessage('配对已过期，请重新申请')
+        }
+      } catch (error) {
+        if (live) { setPair(null); setFailed(true); setMessage(error instanceof Error ? error.message : String(error)) }
+      } finally {
+        pending = false
+      }
+    }
+    const schedule = () => {
+      window.clearInterval(timer)
+      if (service.isMacDesktop && !workspaceIsVisible()) return
+      timer = window.setInterval(() => void poll(), 3000)
+    }
+    schedule()
+    document.addEventListener('visibilitychange', schedule)
+    window.addEventListener(macosWorkspaceVisibility, schedule)
+    return () => {
+      live = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', schedule)
+      window.removeEventListener(macosWorkspaceVisibility, schedule)
+    }
   }, [pair])
   if (!service.isDesktop && !service.isCloud) return <section className="settings-card sync-settings"><div className="settings-card-title"><div><h2>个人多设备同步</h2><p>当前为浏览器演示。实际网页版通过同源个人服务连接；桌面同步默认关闭。</p></div></div></section>
   const pendingBaselines = service.isCloud ? webSync.pendingBaselines() : []
   const baselineEntries = Object.entries(status?.baseline_counts || {})
   const baselineTotal = baselineEntries.reduce((sum, [, count]) => sum + count, 0)
-  return <section className="settings-card sync-settings" aria-label="个人多设备同步">
+  const editingPair = !status?.device_id && (url !== (status?.server_url || '') || name !== (status?.device_name || '我的电脑') || bootstrap)
+  const keepWindow = service.isMacDesktop && (busy || pair || editingPair || code)
+  return <section className="settings-card sync-settings" aria-label="个人多设备同步" data-keep-macos-window={keepWindow ? '' : undefined}>
     <div className="settings-card-title"><div><h2>个人多设备同步</h2><p>{service.isDesktop ? '连接你自己部署的 Cloudflare 服务，在设备间同步。' : '当前浏览器通过已授权的个人云端会话在线使用。'}</p></div>{service.isCloud ? <span className="sync-badge is-active">在线使用</span> : null}</div>
     {service.isDesktop && status ? <div className="sync-status-panel" role="status">
       <div className="sync-status-heading"><Laptop size={18} aria-hidden="true" /><strong>{status.enabled ? '此设备已开启同步' : status.connected ? '此设备已暂停同步' : '此设备尚未配对'}</strong></div>
@@ -87,6 +122,6 @@ export function SyncSettings() {
         <p className="helper-text">本地路径和系统凭据保留在这台设备。附件内容每次单独确认后上传。</p>
       </div>
     </details> : null}
-    <details className="sync-disclosure"><summary><span>{service.isDesktop ? '身份恢复' : '账号与登录'}</span><ChevronDown size={16} aria-hidden="true" /></summary><div className="sync-disclosure-content"><p className="helper-text">{service.isDesktop ? '先在已授权网页绑定 GitHub 或 Google。恢复后可批准新设备；桌面授权不会自动登录网页。' : '绑定后可直接登录新设备。'}</p><div className="sync-actions sync-identity-actions">{service.isDesktop ? <><button className="button button-quiet" disabled={busy || !url} onClick={() => void run(() => recovery('github'), '已打开浏览器恢复入口')}>GitHub</button><button className="button button-quiet" disabled={busy || !url} onClick={() => void run(() => recovery('google'), '已打开浏览器恢复入口')}>Google</button></> : <><IdentityProviders mode="bind" /><button className="button button-quiet" disabled={busy} onClick={() => void run(async () => { await webSync.request('/logout', {}); window.location.reload() })}>退出此设备</button></>}</div></div></details>
+    <details className="sync-disclosure"><summary><span>{service.isDesktop ? '身份恢复' : '账号与登录'}</span><ChevronDown size={16} aria-hidden="true" /></summary><div className="sync-disclosure-content"><p className="helper-text">{service.isDesktop ? '先在已授权网页绑定 GitHub 或 Google。恢复后可批准新设备；桌面授权不会自动登录网页。' : '绑定后可直接登录新设备。'}</p><div className="sync-actions sync-identity-actions">{service.isDesktop ? <><button className="button button-quiet" disabled={busy || !url} onClick={() => void run(() => recovery('github'), '已打开浏览器恢复入口')}>GitHub</button><button className="button button-quiet" disabled={busy || !url} onClick={() => void run(() => recovery('google'), '已打开浏览器恢复入口')}>Google</button></> : <><IdentityProviders mode="bind" /><button className="button button-quiet" disabled={busy} onClick={() => void run(async () => { await webSync.request('/logout', {}); clearOfflineSnapshot(); window.location.reload() })}>退出此设备</button></>}</div></div></details>
   </section>
 }

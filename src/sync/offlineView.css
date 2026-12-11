@@ -1,0 +1,32 @@
+.offline-settings .offline-settings-heading { flex-wrap: wrap; align-items: flex-start; margin-bottom: 0; }
+.offline-settings-heading > div { flex: 1 1 190px; }
+.offline-settings-heading > .button { flex: none; }
+.offline-settings .helper-text { margin-block: 10px 0; }
+
+.offline-workspace {
+  min-height: 100dvh;
+  padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(22px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+  color: var(--text);
+  background: var(--bg);
+  overflow: auto;
+  height: 100%;
+}
+.offline-workspace > * { max-width: 680px; margin-inline: auto; }
+.offline-brand, .offline-timestamp { display: flex; align-items: center; gap: 7px; }
+.offline-brand { font-weight: 650; }
+.offline-brand svg { color: var(--blue); }
+.offline-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block: 24px 8px; }
+.offline-title h1 { margin: 0; font-size: clamp(24px, 6vw, 31px); }
+.offline-title .button { min-height: 44px; }
+.offline-timestamp { font-size: 13px; color: var(--muted); margin: 0 0 16px; }
+.offline-timestamp svg { flex: none; }
+.offline-tasks { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; list-style: none; padding: 0; margin-block: 0; }
+.offline-task { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-start; padding: 13px 14px; }
+.offline-task + .offline-task { border-top: 1px solid var(--border); }
+.offline-task-name, .offline-task-meta { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.offline-task-name { flex: 1 1 115px; }
+.offline-task-meta { justify-items: end; flex: 0 1 auto; text-align: end; margin-inline-start: auto; }
+.offline-task-name > span, .offline-task-meta > span:not(.status), .offline-empty { color: var(--muted); font-size: 13px; }
+.offline-empty { padding-block: 12px; }
+.offline-footer { display: flex; justify-content: flex-end; padding-top: 12px; }
+.offline-footer .text-link { min-height: 44px; font-size: 13px; color: var(--muted); }

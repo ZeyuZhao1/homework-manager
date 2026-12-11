@@ -11,7 +11,7 @@ use tauri::State;
 
 use crate::db::{now, AppState};
 
-pub(crate) const SCHEMA_VERSION: i64 = 10;
+pub(crate) const SCHEMA_VERSION: i64 = 11;
 const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
 
 pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
