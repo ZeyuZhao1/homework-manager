@@ -166,8 +166,8 @@ const localService = {
     assignment.status = status
     persist()
   },
-  async saveAssignment(payload: Assignment) {
-    if (desktop) return invoke<string>('save_assignment', { payload })
+  async saveAssignment(payload: Assignment, original?: Assignment) {
+    if (desktop) return invoke<string>('save_assignment', { payload, original })
     const id = payload.id || newId(); previewState.assignments = [...previewState.assignments.filter(x => x.id !== id), { ...payload, id }]
     for (const field of ['title', 'submission_label', 'submission_url', 'submission_notes'] as const) { const value = payload[field].trim(); if (value) previewState.recent_values[field] = [value, ...(previewState.recent_values[field] || []).filter(v => v !== value)].slice(0, 12) }
     persist(); return id
@@ -264,11 +264,13 @@ const localService = {
     const prefix = naming.scope_kind === 'chapter' ? 'ch' : 's'
     const scope = sections.startsWith(prefix) ? sections : `${prefix}${sections.replace(/^(ch|s)/,'')}`
     const newPath = file.path.slice(0, file.path.lastIndexOf('\\') + 1) + `${course.code || course.name}-${naming.material || (file.path.toLowerCase().includes('extra') ? 'extra' : link.role === 'reference' ? 'textbook' : link.role === 'solution' ? 'solution' : 'assignment')}-hw-${scope}${extension}`
-    return { file_id: file.id, old_path: file.path, new_path: newPath, conflict: false, unchanged: newPath === file.path }
+    return { file_size: 0, modified_at_ms: 0, file_id: file.id, old_path: file.path, new_path: newPath, conflict: false, unchanged: newPath === file.path }
   },
-  async renameFile(linkId: string, naming: NamingInput) {
-    if (desktop) return invoke<string>('rename_file', { linkId, naming })
-    const p = await this.previewRename(linkId, naming); const id = newId(); const link = previewState.links.find(x => x.id === linkId); previewState.files = previewState.files.map(x => x.id === p.file_id ? { ...x, path: p.new_path } : x); previewState.renames.unshift({ id, file_id: p.file_id, old_path: p.old_path, new_path: p.new_path, changed_at: new Date().toISOString(), undone_at: null }); trackPreview(p.file_id,'renamed',p.new_path,link,`原路径：${p.old_path}`); persist(); return id
+  async renameFile(linkId: string, naming: NamingInput, expected: RenamePreview) {
+    if (desktop) return invoke<string>('rename_file', { linkId, naming, expected })
+    const p = await this.previewRename(linkId, naming)
+    if (p.file_id !== expected.file_id || p.old_path !== expected.old_path || p.new_path !== expected.new_path) throw new Error('文件已改变，请重新预览')
+    const id = newId(); const link = previewState.links.find(x => x.id === linkId); previewState.files = previewState.files.map(x => x.id === p.file_id ? { ...x, path: p.new_path } : x); previewState.renames.unshift({ id, file_id: p.file_id, old_path: p.old_path, new_path: p.new_path, changed_at: new Date().toISOString(), undone_at: null }); trackPreview(p.file_id,'renamed',p.new_path,link,`原路径：${p.old_path}`); persist(); return id
   },
   async undoRename(id: string) {
     if (desktop) return invoke<void>('undo_rename', { id })

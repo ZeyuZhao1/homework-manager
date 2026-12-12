@@ -229,8 +229,9 @@ sequenceDiagram
     participant UI as AssignmentEditor
     participant S as service.saveAssignment
     participant DB as save_assignment
-    UI->>S: Assignment
-    S->>DB: Tauri invoke
+    UI->>S: 草稿及编辑开始时的快照
+    S->>DB: save_assignment(payload, original)
+    DB->>DB: 事务内读取当前值，合并独立修改，拒绝冲突及已删除记录
     DB->>DB: 验证状态/自定义字段
     DB->>DB: 事务写作业和自定义字段
     DB->>DB: 更新 recent_values
@@ -275,12 +276,13 @@ sequenceDiagram
     participant FS as 文件系统
     participant DB as SQLite
     UI->>F: preview_rename
-    F-->>UI: old_path/new_path/conflict
-    UI->>F: rename_file
-    F->>FS: fs::rename
+    F-->>UI: 文件标识、路径、大小、修改时间和冲突状态
+    UI->>F: rename_file 携带已确认预览
+    F->>F: 重新计算并比对预览
+    F->>FS: 排他改名，目标已存在则失败
     F->>DB: 事务更新路径、改名历史和文件历史
     alt 数据库提交失败
-        F->>FS: 尝试改回原名
+        F->>FS: 排他改回原名，失败时提示检查实际位置
     end
 ```
 

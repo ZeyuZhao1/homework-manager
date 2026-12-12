@@ -40,7 +40,7 @@ export interface Snapshot { semesters: Semester[]; courses: Course[]; assignment
 export interface LinkInput { id: string; assignment_id: string; path: string; role: FileRole; page: string; chapter: string; problem: string; note: string }
 export interface LinkBatchInput { assignment_id: string; paths: string[]; role: FileRole; page: string; chapter: string; problem: string; note: string }
 export interface DirectoryEntry { name: string; path: string; is_dir: boolean }
-export interface RenamePreview { file_id: string; old_path: string; new_path: string; conflict: boolean; unchanged: boolean }
+export interface RenamePreview { file_size: number; modified_at_ms: number; file_id: string; old_path: string; new_path: string; conflict: boolean; unchanged: boolean }
 export interface NamingInput { material: string; sections: string; version: string; scope_kind: 'section' | 'chapter' }
 export interface ModuleDescriptor { id: string; name: string; version: string; capabilities: string[]; builtin: boolean; enabled: boolean }
 export interface OpenFileResult { used_module: boolean; location_applied: boolean; warning: string | null }

@@ -489,7 +489,7 @@ function App() {
   }
   const saveAssignment = async (payload: Assignment) => {
     const isNew = !editor?.id
-    const okay = await run(() => service.saveAssignment(payload), isNew ? '作业已创建' : '作业已更新', true)
+    const okay = await run(() => service.saveAssignment(payload, editor?.id ? editor : undefined), isNew ? '作业已创建' : '作业已更新', true)
     if (!okay) throw new Error('保存失败')
     if (isNew) setNewAssignmentId(payload.id)
     setEditor(current => current === editor ? null : current)

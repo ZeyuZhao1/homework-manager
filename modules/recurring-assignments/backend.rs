@@ -641,7 +641,9 @@ fn skip_recurring_occurrence(conn: &Connection, id: String) -> Result<(), String
     if changed == 0 { return Err("该节点不能跳过".into()); } Ok(())
 }
 
-fn generate_recurring_occurrence(conn: &Connection, id: String) -> Result<String, String> {
+fn generate_recurring_occurrence(conn: &mut Connection, id: String) -> Result<String, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let conn = &tx;
     if crate::sync::cloud_managed(conn)? { return Err("云端管理的周期节点需联网后由云端生成或审核补齐".into()) }
     let (status, zone, archived): (String, Option<String>, bool) = conn.query_row("SELECT s.status,json_extract(s.rule_json,'$.timezone'),t.archived FROM recurring_occurrences o JOIN recurring_series s ON s.id=o.series_id JOIN courses c ON c.id=s.course_id JOIN semesters t ON t.id=c.semester_id WHERE o.id=?1", [&id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| "周期节点不存在".to_string())?;
     if archived { return Err("请先恢复已归档的学期".into()); }
@@ -652,7 +654,9 @@ fn generate_recurring_occurrence(conn: &Connection, id: String) -> Result<String
         let due_rule: DueRule = serde_json::from_str(&due_rule_raw).map_err(|_| "截止规则格式无效".to_string())?; let scheduled = parse_dt(&crate::deadline::wall_now(zone.as_deref())?)?;
         conn.execute("UPDATE recurring_occurrences SET state='planned',scheduled_at=?2,due_at=?3,updated_at=?4 WHERE id=?1", params![id,format_dt(scheduled),due_for(scheduled,&due_rule)?,db::now()]).map_err(|e| e.to_string())?;
     }
-    generate_occurrence(&conn,&id)
+    let assignment_id = generate_occurrence(conn, &id)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(assignment_id)
 }
 
 fn resolve_recurring_catch_up(conn: &mut Connection, decisions: Vec<CatchUpDecision>) -> Result<(), String> {
@@ -724,6 +728,33 @@ pub fn manage(conn: &mut Connection, operation: &str, payload: Value) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_compares_wall_time_in_each_series_zone() {
+        let start = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        for (timezone, expected) in [("Asia/Shanghai", 1), ("Pacific/Honolulu", 0)] {
+            let mut conn = schema();
+            let rule = serde_json::json!({"kind":"timed","start_at":start,"frequency":"day","every":1,"timezone":timezone});
+            save_recurring_series(&mut conn, input(rule, Some(1), None)).unwrap();
+            let count: i64 = conn.query_row("SELECT count(*) FROM assignments", [], |r| r.get(0)).unwrap();
+            assert_eq!(count, expected, "{timezone}");
+        }
+    }
+
+    #[test]
+    fn manual_generation_rolls_back_and_retries_once() {
+        let mut conn=schema();
+        let rule=serde_json::json!({"kind":"timed","start_at":"2099-01-01T08:00:00","frequency":"day","every":1,"timezone":"Asia/Shanghai"});
+        save_recurring_series(&mut conn,input(rule,Some(1),None)).unwrap();
+        let id:String=conn.query_row("SELECT id FROM recurring_occurrences",[],|r|r.get(0)).unwrap();
+        conn.execute_batch("CREATE TEMP TRIGGER fail_once BEFORE UPDATE OF assignment_id ON recurring_occurrences BEGIN SELECT RAISE(ABORT, 'simulated write error'); END;").unwrap();
+        assert!(manage(&mut conn,"generate_occurrence",serde_json::json!({"id":id})).is_err());
+        let before:i64=conn.query_row("SELECT count(*) FROM assignments",[],|r|r.get(0)).unwrap();
+        conn.execute_batch("DROP TRIGGER fail_once").unwrap();
+        manage(&mut conn,"generate_occurrence",serde_json::json!({"id":id})).unwrap();
+        let after:i64=conn.query_row("SELECT count(*) FROM assignments",[],|r|r.get(0)).unwrap();
+        assert_eq!((before,after),(0,1));
+    }
 
     fn schema() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -855,7 +886,7 @@ mod tests {
         assignment_saved(&conn,&assignment_id).unwrap();
         sync(&mut conn).unwrap();
         let next_id:String=conn.query_row("SELECT id FROM recurring_occurrences WHERE series_id='cloud' AND sequence_no=2",[],|r|r.get(0)).unwrap();
-        assert!(generate_recurring_occurrence(&conn,next_id.clone()).is_err());
+        assert!(generate_recurring_occurrence(&mut conn,next_id.clone()).is_err());
         assert!(resolve_recurring_catch_up(&mut conn,vec![CatchUpDecision {occurrence_id:next_id.clone(),action:"generate".into()}]).is_err());
         let mut edit=input(rule,Some(4),None);edit.id="cloud".into();edit.title_template="Changed {num}".into();
         save_recurring_series(&mut conn,edit).unwrap();
@@ -871,8 +902,8 @@ mod tests {
         conn.execute("UPDATE recurring_series SET status='paused' WHERE id='pause-guard'",[]).unwrap();
         let first:String=conn.query_row("SELECT id FROM recurring_occurrences WHERE series_id='pause-guard' AND sequence_no=1",[],|r|r.get(0)).unwrap();
         let next:String=conn.query_row("SELECT id FROM recurring_occurrences WHERE series_id='pause-guard' AND sequence_no=2",[],|r|r.get(0)).unwrap();
-        assert!(generate_recurring_occurrence(&conn,first.clone()).is_err());
-        assert!(generate_recurring_occurrence(&conn,next.clone()).is_err());
+        assert!(generate_recurring_occurrence(&mut conn,first.clone()).is_err());
+        assert!(generate_recurring_occurrence(&mut conn,next.clone()).is_err());
         assert!(resolve_recurring_catch_up(&mut conn,vec![CatchUpDecision{occurrence_id:first,action:"generate".into()}]).is_err());
         assert_eq!(conn.query_row("SELECT state FROM recurring_occurrences WHERE id=?1",[next],|r|r.get::<_,String>(0)).unwrap(),"blocked");
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM assignments",[],|r|r.get::<_,i64>(0)).unwrap(),0);

@@ -44,8 +44,10 @@ pub struct OpenFileResult {
     pub warning: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct RenamePreview {
+    pub file_size: i64,
+    pub modified_at_ms: i64,
     pub file_id: String,
     pub old_path: String,
     pub new_path: String,
@@ -532,7 +534,8 @@ fn make_preview(conn: &rusqlite::Connection, link_id: &str, naming: &NamingInput
     let new_path = path.with_file_name(format!("{}{}", clean_segment(&base), ext));
     let unchanged = new_path == path;
     let conflict = !unchanged && new_path.exists();
-    Ok(RenamePreview { file_id, old_path, new_path:new_path.to_string_lossy().to_string(), conflict, unchanged })
+    let (file_size, modified_at_ms) = metadata_signature(path)?;
+    Ok(RenamePreview { file_size, modified_at_ms, file_id, old_path, new_path:new_path.to_string_lossy().to_string(), conflict, unchanged })
 }
 
 #[tauri::command]
@@ -541,20 +544,44 @@ pub fn preview_rename(state: State<'_, AppState>, link_id: String, naming: Namin
     make_preview(&conn, &link_id, &naming)
 }
 
-#[tauri::command]
-pub fn rename_file(state: State<'_, AppState>, link_id: String, naming: NamingInput) -> Result<String, String> {
-    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
-    rename_file_impl(&mut conn, &link_id, &naming)
+// The preview is advisory. Reject an occupied destination atomically, even on rollback.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
 }
 
-fn rename_file_impl(conn: &mut rusqlite::Connection, link_id: &str, naming: &NamingInput) -> Result<String, String> {
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::MoveFileW};
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(from), wide(to));
+    // Both UTF-16 buffers stay alive until MoveFileW returns.
+    unsafe { MoveFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }
+        .map_err(|error| std::io::Error::from_raw_os_error(error.code().0 & 0xffff))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn rename_exclusive(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[tauri::command]
+pub fn rename_file(state: State<'_, AppState>, link_id: String, naming: NamingInput, expected: RenamePreview) -> Result<String, String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    rename_file_impl(&mut conn, &link_id, &naming, &expected)
+}
+
+fn rename_file_impl(conn: &mut rusqlite::Connection, link_id: &str, naming: &NamingInput, expected: &RenamePreview) -> Result<String, String> {
     let preview = make_preview(conn, link_id, naming)?;
+    if &preview != expected { return Err("文件或命名规则已改变，请重新预览后确认".into()); }
     if preview.unchanged { return Err("文件名已经符合模板".into()); }
     if preview.conflict { return Err("目标文件名已经存在".into()); }
     let old = Path::new(&preview.old_path);
     let new = Path::new(&preview.new_path);
-    let (size,modified) = metadata_signature(old)?;
-    fs::rename(old,new).map_err(|e| format!("重命名失败：{e}"))?;
+    let (size,modified) = (preview.file_size,preview.modified_at_ms);
+    rename_exclusive(old,new).map_err(|e| format!("重命名失败：{e}"))?;
     let id = Uuid::new_v4().to_string();
     let result = (|| -> Result<(), String> {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -564,7 +591,7 @@ fn rename_file_impl(conn: &mut rusqlite::Connection, link_id: &str, naming: &Nam
         record_file_history(&tx,&preview.file_id,link_id,&assignment_id,"renamed",&preview.new_path,&format!("{} · 原路径：{}",link_details(&role,"","","",""),preview.old_path))?;
         tx.commit().map_err(|e| e.to_string())
     })();
-    if let Err(error) = result { let _ = fs::rename(new,old); return Err(error); }
+    if let Err(error) = result { rename_exclusive(new,old).map_err(|e| format!("{error}，自动回滚失败，请检查 {}：{e}", new.display()))?; return Err(error); }
     Ok(id)
 }
 
@@ -586,7 +613,7 @@ fn undo_rename_impl(conn: &mut rusqlite::Connection, id: &str) -> Result<(), Str
     if current != new_path || !Path::new(&new_path).is_file() { return Err("文件已在应用外移动或改名，无法安全撤回".into()); }
     if Path::new(&old_path).exists() { return Err("原文件名已被占用".into()); }
     if metadata_signature(Path::new(&new_path))? != (size,modified) { return Err("文件内容或修改时间已变化，无法安全撤回".into()); }
-    fs::rename(&new_path,&old_path).map_err(|e| e.to_string())?;
+    rename_exclusive(Path::new(&new_path),Path::new(&old_path)).map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute("UPDATE file_assets SET path=?2 WHERE id=?1", params![file_id,course_paths::stored(&tx, &old_path)?]).map_err(|e| e.to_string())?;
@@ -594,7 +621,7 @@ fn undo_rename_impl(conn: &mut rusqlite::Connection, id: &str) -> Result<(), Str
         record_file_history(&tx,&file_id,"","","rename_undone",&old_path,&format!("撤回名称：{new_path}"))?;
         tx.commit().map_err(|e| e.to_string())
     })();
-    if let Err(error) = result { let _ = fs::rename(&old_path,&new_path); return Err(error); }
+    if let Err(error) = result { rename_exclusive(Path::new(&old_path),Path::new(&new_path)).map_err(|e| format!("{error}，自动回滚失败，请检查 {old_path}：{e}"))?; return Err(error); }
     Ok(())
 }
 
@@ -716,9 +743,16 @@ mod tests {
         let target = dir.join("MA117-textbook-hw-s2.5&s2.6.txt");
         fs::write(&target,"occupied").unwrap();
         assert!(make_preview(&conn,&first,&naming("2.5&s2.6")).unwrap().conflict);
-        assert!(rename_file_impl(&mut conn,&first,&naming("2.5&s2.6")).is_err());
+        assert!(rename_exclusive(&source, &target).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "occupied");
+        assert!(source.exists());
         fs::remove_file(&target).unwrap();
-        let event = rename_file_impl(&mut conn,&first,&naming("2.5&s2.6")).unwrap();
+        let expected = make_preview(&conn,&first,&naming("2.5&s2.6")).unwrap();
+        conn.execute("UPDATE courses SET code='OTHER'", []).unwrap();
+        assert!(rename_file_impl(&mut conn,&first,&naming("2.5&s2.6"),&expected).is_err());
+        assert!(source.exists() && !target.exists());
+        conn.execute("UPDATE courses SET code='MA117'", []).unwrap();
+        let event = rename_file_impl(&mut conn,&first,&naming("2.5&s2.6"),&expected).unwrap();
         assert!(!source.exists() && target.exists());
         let actual: String = conn.query_row("SELECT path FROM file_assets WHERE id=?1",[&shared_ids[0]],|r|r.get(0)).unwrap();
         assert_eq!(Path::new(&actual).file_name(), target.file_name());
@@ -764,7 +798,8 @@ mod tests {
         assert_eq!(link_module_files_impl(&mut conn, ModuleFileBatchInput { module_id:"example".into(),owner_type:"series".into(),owner_id:"series".into(),owner_label:"Shared".into(),paths:vec![root.join("old/第一章/answer.pdf").to_string_lossy().into()],role:"shared".into(),note:String::new(),course_id:Some("c".into()) }).unwrap(),1);
         assert_eq!(conn.query_row("SELECT count(*) FROM file_assets",[],|r|r.get::<_,i64>(0)).unwrap(),1);
         assert_eq!(link_files_batch_impl(&mut conn,LinkBatchInput { assignment_id:"a".into(),paths:vec!["第一章/answer.pdf".into(),r"第一章\answer.pdf".into()],role:"reference".into(),page:String::new(),chapter:String::new(),problem:String::new(),note:String::new() }).unwrap(),0);
-        let event = rename_file_impl(&mut conn,&link_id,&naming("2")).unwrap();
+        let expected = make_preview(&conn,&link_id,&naming("2")).unwrap();
+        let event = rename_file_impl(&mut conn,&link_id,&naming("2"),&expected).unwrap();
         fs::rename(root.join("old"),root.join("new")).unwrap();
         conn.execute("UPDATE courses SET folder_path=?1 WHERE id='c'",[root.join("new").to_str().unwrap()]).unwrap();
         undo_rename_impl(&mut conn,&event).unwrap();

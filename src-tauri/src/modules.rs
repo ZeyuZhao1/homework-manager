@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{fs, path::{Component, Path, PathBuf}, process::Stdio, time::Duration};
 use tauri::State;
-use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWriteExt}, process::Command, time::timeout};
 
 pub type InitializeModule = fn(&Connection, &Path) -> Result<(), String>;
 pub type BeforeSnapshot = fn(&mut Connection) -> Result<(), String>;
@@ -203,22 +203,67 @@ pub(crate) async fn invoke_external_module(root: &Path, module_id: &str, capabil
             command
         }
     };
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|e| format!("启动模块失败：{e}"))?;
-    let mut stdin = child.stdin.take().ok_or("模块输入管道不可用")?;
-    stdin.write_all(&request).await.map_err(|e| format!("发送模块输入失败：{e}"))?;
-    drop(stdin);
-    let output = timeout(Duration::from_secs(120), child.wait_with_output()).await.map_err(|_| "模块运行超时（120 秒）".to_string())?.map_err(|e| format!("读取模块结果失败：{e}"))?;
-    if !output.status.success() { return Err(format!("模块运行失败：{}",String::from_utf8_lossy(&output.stderr).chars().take(400).collect::<String>())) }
-    if output.stdout.len() > 4_000_000 { return Err("模块输出过大".into()) }
-    let response: Value = serde_json::from_slice(&output.stdout).map_err(|e| format!("模块返回的 JSON 无效：{e}"))?;
+    let output = exchange(&mut command, &request, Duration::from_secs(120)).await?;
+    let response: Value = serde_json::from_slice(&output).map_err(|e| format!("模块返回的 JSON 无效：{e}"))?;
     if response.get("protocol").and_then(Value::as_u64) != Some(1) { return Err("模块协议版本不兼容".into()) }
     if response.get("ok").and_then(Value::as_bool) == Some(false) { return Err(response.get("error").and_then(Value::as_str).unwrap_or("模块执行失败").to_owned()) }
     response.get("result").cloned().ok_or("模块缺少 result 字段".into())
 }
 
+async fn read_pipe(pipe: impl AsyncRead + Unpin, limit: u64, label: &str) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    pipe.take(limit + 1).read_to_end(&mut bytes).await.map_err(|e| format!("读取模块{label}失败：{e}"))?;
+    if bytes.len() as u64 > limit { return Err(format!("模块{label}过大")); }
+    Ok(bytes)
+}
+
+async fn exchange(command: &mut Command, request: &[u8], budget: Duration) -> Result<Vec<u8>, String> {
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .kill_on_drop(true).spawn().map_err(|e| format!("启动模块失败：{e}"))?;
+    let mut stdin = child.stdin.take().ok_or("模块输入管道不可用")?;
+    let stdout = child.stdout.take().ok_or("模块输出管道不可用")?;
+    let stderr = child.stderr.take().ok_or("模块错误管道不可用")?;
+    // Drain both outputs while writing. Neither a full pipe nor a reader that
+    // never consumes stdin may hold the host past its deadline.
+    let write = async move {
+        stdin.write_all(request).await.map_err(|e| format!("发送模块输入失败：{e}"))?;
+        drop(stdin);
+        Ok(())
+    };
+    let wait = async { child.wait().await.map_err(|e| format!("等待模块失败：{e}")) };
+    let io = futures_util::future::try_join4(
+        write, read_pipe(stdout, 4_000_000, "输出"), read_pipe(stderr, 64_000, "错误输出"), wait,
+    );
+    let (_, stdout, stderr, status) = timeout(budget, io).await
+        .map_err(|_| format!("模块运行超时（{} 秒）", budget.as_secs()))??;
+    if !status.success() {
+        return Err(format!("模块运行失败：{}", String::from_utf8_lossy(&stderr).chars().take(400).collect::<String>()));
+    }
+    Ok(stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn module_io_bounds_blocked_stdin_and_both_output_streams() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let mut blocked = Command::new("sleep");
+            blocked.arg("5");
+            let error = exchange(&mut blocked, &vec![0; 2_000_000], Duration::from_millis(200)).await.unwrap_err();
+            assert!(error.contains("超时"), "{error}");
+            for (script, expected) in [("head -c 4000001 /dev/zero", "模块输出过大"), ("head -c 64001 /dev/zero >&2", "模块错误输出过大")] {
+                let mut command = Command::new("sh");
+                command.args(["-c", script]);
+                assert_eq!(exchange(&mut command, &[], Duration::from_secs(5)).await.unwrap_err(), expected);
+            }
+            let mut echo = Command::new("cat");
+            let data = vec![1; 1_000_000];
+            assert_eq!(exchange(&mut echo, &data, Duration::from_secs(5)).await.unwrap(), data);
+        });
+    }
+
     #[test]
     fn ignores_modules_with_invalid_ids_and_paths() {
         let root = std::env::temp_dir().join(format!("homeworkbook-modules-{}",uuid::Uuid::new_v4()));

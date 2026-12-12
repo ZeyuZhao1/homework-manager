@@ -64,6 +64,7 @@ pub fn run() {
             sync::sync_approve_pair,
             sync::sync_revoke_device,
             sync::sync_disconnect,
+            sync::sync_prepare_upload,
             sync::sync_upload_file,
             sync::sync_download_file,
             sync::sync_remove_cloud_file,

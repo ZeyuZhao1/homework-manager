@@ -28,7 +28,7 @@ pub struct Course {
     pub folder_path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Assignment {
     pub id: String,
     pub course_id: String,
@@ -264,7 +264,7 @@ fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String
         .query_map([], |r| Ok(Course { id:r.get(0)?, semester_id:r.get(1)?, name:r.get(2)?, code:r.get(3)?, folder_path:r.get(4)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let mut assignments = conn.prepare("SELECT id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at FROM assignments ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END,due_at,title").map_err(|e| e.to_string())?
-        .query_map([], |r| Ok(Assignment { id:r.get(0)?,course_id:r.get(1)?,title:r.get(2)?,description:r.get(3)?,due_at:r.get(4)?,status:r.get(5)?,submission_label:r.get(6)?,submission_url:r.get(7)?,submission_notes:r.get(8)?,source_name:r.get(9)?,source_text:r.get(10)?,created_at:r.get(11)?,updated_at:r.get(12)?,custom_fields:HashMap::new() })).map_err(|e| e.to_string())?
+        .query_map([], assignment_row).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let mut custom_fields: HashMap<String,HashMap<String,String>> = HashMap::new();
     let mut stmt = conn.prepare("SELECT assignment_id,field_key,field_value FROM assignment_custom_fields").map_err(|e| e.to_string())?;
@@ -518,21 +518,94 @@ fn save_course_impl(connection: &mut Connection, payload: Course) -> Result<Stri
     Ok(payload.id)
 }
 
+fn assignment_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Assignment> {
+    Ok(Assignment { id:r.get(0)?,course_id:r.get(1)?,title:r.get(2)?,description:r.get(3)?,due_at:r.get(4)?,status:r.get(5)?,submission_label:r.get(6)?,submission_url:r.get(7)?,submission_notes:r.get(8)?,source_name:r.get(9)?,source_text:r.get(10)?,created_at:r.get(11)?,updated_at:r.get(12)?,custom_fields:HashMap::new() })
+}
+
+fn current_assignment(conn: &Connection, id: &str) -> Result<Option<Assignment>, String> {
+    let row = conn.query_row(
+        "SELECT id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at FROM assignments WHERE id=?1",
+        [id], assignment_row,
+    ).optional().map_err(|e| e.to_string())?;
+    let Some(mut current) = row else { return Ok(None) };
+    let mut stmt = conn.prepare("SELECT field_key,field_value FROM assignment_custom_fields WHERE assignment_id=?1").map_err(|e| e.to_string())?;
+    current.custom_fields = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?.collect::<Result<_,_>>().map_err(|e| e.to_string())?;
+    Ok(Some(current))
+}
+
+fn merge_edit<T: PartialEq + Clone>(base: &T, current: &T, draft: &mut T) -> Result<(), String> {
+    if draft == base {
+        *draft = current.clone();
+    } else if current != base && draft != current {
+        return Err("同一字段已在其他位置修改，请重新打开作业后核对".into());
+    }
+    Ok(())
+}
+
+fn merge_assignment(base: &Assignment, current: &Assignment, draft: &mut Assignment) -> Result<(), String> {
+    if base.id != current.id { return Err("作业标识不一致".into()); }
+    merge_edit(&base.due_at, &current.due_at, &mut draft.due_at)?;
+    merge_edit(&base.course_id, &current.course_id, &mut draft.course_id)?;
+    merge_edit(&base.title, &current.title, &mut draft.title)?;
+    merge_edit(&base.description, &current.description, &mut draft.description)?;
+    merge_edit(&base.status, &current.status, &mut draft.status)?;
+    merge_edit(&base.submission_label, &current.submission_label, &mut draft.submission_label)?;
+    merge_edit(&base.submission_url, &current.submission_url, &mut draft.submission_url)?;
+    merge_edit(&base.submission_notes, &current.submission_notes, &mut draft.submission_notes)?;
+    merge_edit(&base.source_name, &current.source_name, &mut draft.source_name)?;
+    merge_edit(&base.source_text, &current.source_text, &mut draft.source_text)?;
+    let keys = base.custom_fields.keys().chain(current.custom_fields.keys()).collect::<std::collections::HashSet<_>>();
+    for key in keys {
+        let mut value = draft.custom_fields.get(key).cloned();
+        merge_edit(&base.custom_fields.get(key).cloned(), &current.custom_fields.get(key).cloned(), &mut value)?;
+        if let Some(value) = value {
+            draft.custom_fields.insert(key.clone(), value);
+        } else {
+            draft.custom_fields.remove(key);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub fn save_assignment(state: State<'_, AppState>, mut payload: Assignment) -> Result<String, String> {
+pub fn save_assignment(state: State<'_, AppState>, payload: Assignment, original: Option<Assignment>) -> Result<String, String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    save_assignment_impl(&mut conn, payload, original.as_ref())
+}
+
+fn save_assignment_impl(conn: &mut Connection, mut payload: Assignment, original: Option<&Assignment>) -> Result<String, String> {
     payload.id = id_or_new(&payload.id);
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let current = current_assignment(&tx, &payload.id)?;
+    match (original, &current) {
+        (Some(base), Some(row)) => merge_assignment(base, row, &mut payload)?,
+        (Some(_), None) => return Err("作业已删除，请刷新后重试".into()),
+        (None, Some(row)) => {
+            // A retried creation can acknowledge an identical row, never overwrite one.
+            payload.title = payload.title.trim().to_owned();
+            payload.created_at = row.created_at.clone();
+            payload.updated_at = row.updated_at.clone();
+            if &payload != row { return Err("作业已存在，请刷新后编辑".into()); }
+            return Ok(payload.id);
+        }
+        (None, None) => {}
+    }
     if payload.title.trim().is_empty() { return Err("作业标题不能为空".into()); }
     if !["todo","doing","done","submitted"].contains(&payload.status.as_str()) { return Err("无效的作业状态".into()); }
     if payload.custom_fields.len() > 40 || payload.custom_fields.iter().any(|(k,v)| k.trim().is_empty() || k.len() > 80 || v.len() > 4000) { return Err("自定义字段数量或长度超出限制".into()); }
     crate::deadline::zone(payload.custom_fields.get(crate::deadline::ZONE_FIELD).map(String::as_str))?;
-    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let created = tx.query_row("SELECT created_at FROM assignments WHERE id=?1", [&payload.id], |r| r.get::<_,String>(0)).optional().map_err(|e| e.to_string())?.unwrap_or_else(now);
+    let created = current.as_ref().map(|row| row.created_at.clone()).unwrap_or_else(now);
     let updated = now();
     tx.execute("INSERT INTO assignments(id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id,title=excluded.title,description=excluded.description,due_at=excluded.due_at,status=excluded.status,submission_label=excluded.submission_label,submission_url=excluded.submission_url,submission_notes=excluded.submission_notes,source_name=excluded.source_name,source_text=excluded.source_text,updated_at=excluded.updated_at", params![payload.id,payload.course_id,payload.title.trim(),payload.description,payload.due_at.filter(|v| !v.is_empty()),payload.status,payload.submission_label,payload.submission_url,payload.submission_notes,payload.source_name,payload.source_text,created,updated]).map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM assignment_custom_fields WHERE assignment_id=?1", [&payload.id]).map_err(|e| e.to_string())?;
+    if let Some(row) = &current {
+        for key in row.custom_fields.keys().filter(|key| !payload.custom_fields.contains_key(*key)) {
+            tx.execute("DELETE FROM assignment_custom_fields WHERE assignment_id=?1 AND field_key=?2", params![payload.id,key]).map_err(|e| e.to_string())?;
+        }
+    }
     for (key,value) in &payload.custom_fields {
-        tx.execute("INSERT INTO assignment_custom_fields(assignment_id,field_key,field_value) VALUES (?1,?2,?3)", params![payload.id,key.trim(),value]).map_err(|e| e.to_string())?;
+        if current.as_ref().and_then(|row| row.custom_fields.get(key)) == Some(value) { continue; }
+        tx.execute("INSERT INTO assignment_custom_fields(assignment_id,field_key,field_value) VALUES (?1,?2,?3) ON CONFLICT(assignment_id,field_key) DO UPDATE SET field_value=excluded.field_value", params![payload.id,key.trim(),value]).map_err(|e| e.to_string())?;
     }
     for (field,value) in [("title",&payload.title),("submission_label",&payload.submission_label),("submission_url",&payload.submission_url),("submission_notes",&payload.submission_notes)] { remember_value(&tx,field,value)?; }
     crate::modules::assignment_saved(&tx, &payload.id)?;
@@ -833,6 +906,35 @@ fn restore_impl(conn: &mut Connection, path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_editor_merges_independent_changes_and_rejects_conflicts_or_deletion() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        legacy_schema(&conn);
+        let directory = std::env::temp_dir().join(format!("homework-edit-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let _cleanup = RestoreStage(directory.clone());
+        crate::modules::initialize(&conn, &directory).unwrap();
+        crate::sync::migrate(&conn).unwrap();
+        let base = current_assignment(&conn, "a").unwrap().unwrap();
+        let mut draft = base.clone();
+        draft.title = "Local".into();
+        draft.custom_fields.insert("local".into(), "1".into());
+        conn.execute_batch("UPDATE assignments SET status='submitted';
+            INSERT INTO assignment_custom_fields VALUES('a','remote','2')").unwrap();
+        save_assignment_impl(&mut conn, draft.clone(), Some(&base)).unwrap();
+        let saved = current_assignment(&conn, "a").unwrap().unwrap();
+        assert_eq!(saved.title, "Local");
+        assert_eq!(saved.status, "submitted");
+        assert_eq!(saved.custom_fields["remote"], "2");
+        assert_eq!(saved.custom_fields["local"], "1");
+        draft.title = "Conflict".into();
+        assert!(save_assignment_impl(&mut conn, draft.clone(), Some(&base)).is_err());
+        assert_eq!(current_assignment(&conn, "a").unwrap().unwrap(), saved);
+        conn.execute("DELETE FROM assignments", []).unwrap();
+        assert!(save_assignment_impl(&mut conn, draft, Some(&base)).is_err());
+        assert!(current_assignment(&conn, "a").unwrap().is_none());
+    }
+
     #[test]
     fn status_only_write_does_not_overwrite_other_fields_or_resurrect_a_row() {
         let mut conn = Connection::open_in_memory().unwrap();

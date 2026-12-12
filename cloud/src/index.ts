@@ -111,7 +111,7 @@ export class PersonalSpace extends DurableObject<Env> {
               if('state' in change.data&&(merged.state!=='skipped'||merged.assignment_id!==null))throw new ApiError(400,'Invalid occurrence transition')
             }
           }
-          this.store.commit(op.operation_id,changes)
+          this.store.commit(op.operation_id, changes, { cursor: input.cursor, beforeBatch: latest })
           recurrenceNeeded ||= changes.some(change=>recurrenceInputs.has(change.entity_type)||
             (change.entity_type==='module_state'&&change.entity_id==='builtin.assignment.recurring'))
         }

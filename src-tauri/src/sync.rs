@@ -495,6 +495,17 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         }
         conn.execute_batch("CREATE TRIGGER IF NOT EXISTS drive_asset_identity BEFORE UPDATE OF id,path ON file_assets WHEN OLD.path LIKE 'gdrive:%' AND (NEW.path IS NOT OLD.path OR NEW.id IS NOT OLD.id) BEGIN SELECT RAISE(ABORT,'Drive identity is immutable'); END;
           CREATE TRIGGER IF NOT EXISTS drive_metadata_identity BEFORE UPDATE OF drive_id ON sync_files WHEN OLD.drive_id IS NOT NULL AND NEW.drive_id IS NOT OLD.drive_id BEGIN SELECT RAISE(ABORT,'Drive identity is immutable'); END;").map_err(sql_error)?;
+        // Old clients synthesized an invalid empty reference for web attachments.
+        // Repair queued patches as well, without emitting another metadata edit.
+        conn.execute_batch("
+            UPDATE sync_runtime SET replaying=1 WHERE id=1;
+            UPDATE sync_files SET course_path=NULL WHERE course_path='';
+            DELETE FROM sync_outbox WHERE entity_type='file'
+              AND json_extract(data,'$.course_path')='' AND json_remove(data,'$.course_path')='{}';
+            UPDATE sync_outbox SET data=json_remove(data,'$.course_path')
+              WHERE entity_type='file' AND json_extract(data,'$.course_path')='';
+            UPDATE sync_runtime SET replaying=0 WHERE id=1;
+        ").map_err(sql_error)?;
         install_triggers(conn)
     })();
     match result {
@@ -569,7 +580,7 @@ fn install_triggers(conn: &Connection) -> Result<(), String> {
             } else {
                 "update"
             };
-            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_file_identity_{suffix}; CREATE TRIGGER sync_file_identity_{suffix} AFTER {event} ON file_assets WHEN (SELECT enabled=1 AND replaying=0 FROM sync_runtime WHERE id=1) AND NEW.path NOT LIKE 'cloud://%' AND NEW.path NOT LIKE 'gdrive:%' BEGIN INSERT INTO sync_files(id,name,course_path) VALUES(NEW.id,(WITH RECURSIVE parts(s) AS (SELECT replace(NEW.path,char(92),'/') UNION ALL SELECT substr(s,instr(s,'/')+1) FROM parts WHERE instr(s,'/')>0) SELECT CASE WHEN NEW.path LIKE 'course://%' THEN replace(replace(s,'%5C',char(92)),'%25','%') ELSE s END FROM parts WHERE instr(s,'/')=0),CASE WHEN NEW.path LIKE 'course://%' THEN NEW.path END) ON CONFLICT(id) DO UPDATE SET name=excluded.name,course_path=excluded.course_path; END;")).map_err(sql_error)?;
+            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_file_identity_{suffix}; CREATE TRIGGER sync_file_identity_{suffix} AFTER {event} ON file_assets WHEN (SELECT (enabled=1 OR EXISTS(SELECT 1 FROM sync_files WHERE id=NEW.id)) AND replaying=0 FROM sync_runtime WHERE id=1) AND NEW.path NOT LIKE 'cloud://%' AND NEW.path NOT LIKE 'gdrive:%' BEGIN INSERT INTO sync_files(id,name,course_path) VALUES(NEW.id,(WITH RECURSIVE parts(s) AS (SELECT replace(NEW.path,char(92),'/') UNION ALL SELECT substr(s,instr(s,'/')+1) FROM parts WHERE instr(s,'/')>0) SELECT CASE WHEN NEW.path LIKE 'course://%' THEN replace(replace(s,'%5C',char(92)),'%25','%') ELSE s END FROM parts WHERE instr(s,'/')=0),CASE WHEN NEW.path LIKE 'course://%' THEN NEW.path END) ON CONFLICT(id) DO UPDATE SET name=excluded.name,course_path=excluded.course_path; END;")).map_err(sql_error)?;
         }
     }
     if exists(conn, "file_history")? {
@@ -940,9 +951,10 @@ fn seed_files(conn: &Connection) -> Result<(), String> {
             params![id, name],
         )
         .map_err(sql_error)?;
-        if !path.starts_with("cloud://") && !path.starts_with("gdrive:") {
-            let reference = path.starts_with("course://").then_some(path.as_str());
-            conn.execute("UPDATE sync_files SET course_path=?2,name=?3 WHERE id=?1 AND (course_path IS NOT ?2 OR name IS NOT ?3)", params![id,reference,name]).map_err(sql_error)?;
+        // An absolute download location may coexist with a remote course reference.
+        // Only actual path edits (handled by the identity trigger) may clear it.
+        if path.starts_with("course://") {
+            conn.execute("UPDATE sync_files SET course_path=?2,name=?3 WHERE id=?1 AND (course_path IS NOT ?2 OR name IS NOT ?3)", params![id,path,name]).map_err(sql_error)?;
         }
     }
     Ok(())
@@ -981,9 +993,9 @@ fn seed_baseline(conn: &Connection) -> Result<(), String> {
                 )
                 .optional()
                 .map_err(sql_error)?;
-            if matches!(old, Some(None)) {
+            if matches!(old, Some(None)) && spec.kind != "common_file" {
                 continue;
-            } // tombstones are never implicitly restored
+            } // A re-added common association necessarily reuses its composite key.
             let old_data = old
                 .flatten()
                 .and_then(|v| serde_json::from_str::<Value>(&v).ok());
@@ -1289,15 +1301,28 @@ fn apply_entity(
         if let Some(ref existing) = existing {
             if drive.is_some_and(|d| *existing != format!("gdrive:{d}")) { return Err("Drive 文件标识不可更改".into()); }
         }
-        conn.execute(
-            "INSERT OR IGNORE INTO file_assets(id,path) VALUES(?1,?2)",
-            params![id, drive.map(|d| format!("gdrive:{d}")).unwrap_or_else(|| payload.get("course_path").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("cloud://{id}")))],
-        )
-        .map_err(sql_error)?;
-        if let Some(reference) = payload.get("course_path").and_then(Value::as_str) {
-            if existing.as_deref().is_some_and(|p| p.starts_with("course://") || p.starts_with("cloud://")) {
-                conn.execute("UPDATE file_assets SET path=?2 WHERE id=?1", params![id,reference]).map_err(sql_error)?;
+        // Never replace a device-specific absolute path or steal another asset's identity.
+        // Keep the shared reference in sync_files even when this device needs a placeholder.
+        let placeholder = format!("cloud://{id}");
+        let mut target = drive.map(|d| format!("gdrive:{d}")).unwrap_or_else(|| {
+            payload.get("course_path").and_then(Value::as_str).unwrap_or(&placeholder).to_owned()
+        });
+        if target.starts_with("course://") && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM file_assets WHERE path=?1 AND id<>?2)",
+            params![target, id], |r| r.get::<_,bool>(0),
+        ).map_err(sql_error)? {
+            target = placeholder;
+        }
+        match existing {
+            None => {
+                conn.execute("INSERT INTO file_assets(id,path) VALUES(?1,?2)", params![id,target]).map_err(sql_error)?;
             }
+            Some(old) if payload.get("course_path").is_some() && old != target
+                && (old.starts_with("course://") || old.starts_with("cloud://")) => {
+                conn.execute("UPDATE file_assets SET path=?2 WHERE id=?1", params![id,target]).map_err(sql_error)?;
+                crate::files::record_file_history(conn, id, "", "", "relocated", &target, &format!("同步更新附件位置，原引用 {old}"))?;
+            }
+            _ => {}
         }
     }
     let mut fields = keys;
@@ -1325,7 +1350,7 @@ fn apply_entity(
             if !fields.iter().any(|(k, _)| k == col) {
                 let v = match *col {
                     "max_occurrences" | "end_at" | "scheduled_at" | "due_at" | "assignment_id"
-                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" => Value::Null,
+                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" | "course_path" => Value::Null,
                     "sequence_no" | "overridden" | "drive_unavailable" | "archived" => json!(0),
                     "enabled" => json!(true),
                     "status" => json!(if kind == "assignment" {
@@ -1435,7 +1460,14 @@ fn replay(conn: &mut Connection, response: &Response) -> Result<(), String> {
         .map_err(sql_error)?;
     tx.execute_batch("PRAGMA defer_foreign_keys=ON")
         .map_err(sql_error)?;
+    let mut removed_common = std::collections::HashSet::new();
     for id in &response.acknowledged {
+        if let Some(key) = tx.query_row(
+            "SELECT entity_id FROM sync_outbox WHERE operation_id=?1 AND entity_type='common_file' AND data IS NULL",
+            [id], |r| r.get::<_, String>(0),
+        ).optional().map_err(sql_error)? {
+            removed_common.insert(key);
+        }
         tx.execute("DELETE FROM sync_outbox WHERE operation_id=?1", [id])
             .map_err(sql_error)?;
     }
@@ -1461,7 +1493,9 @@ fn replay(conn: &mut Connection, response: &Response) -> Result<(), String> {
         tx.execute("INSERT INTO sync_shadow(entity_type,entity_id,data,seq) VALUES(?1,?2,?3,?4) ON CONFLICT(entity_type,entity_id) DO UPDATE SET data=excluded.data,seq=excluded.seq",params![e.entity_type,e.entity_id,data.as_ref().map(Value::to_string),e.seq]).map_err(sql_error)?;
         apply_entity(&tx, &e.entity_type, &e.entity_id, data.as_ref())?;
         // A server tombstone invalidates stale queued edits rather than resurrecting the row.
-        if data.is_none() {
+        // A local remove + insert can straddle a request boundary. Keep the
+        // later insert when receiving the acknowledgment of our own removal.
+        if data.is_none() && !(e.entity_type == "common_file" && removed_common.remove(&e.entity_id)) {
             tx.execute(
                 "DELETE FROM sync_outbox WHERE entity_type=?1 AND entity_id=?2",
                 params![e.entity_type, e.entity_id],
@@ -2077,56 +2111,84 @@ pub async fn sync_disconnect(state: State<'_, AppState>) -> Result<Status, Strin
 pub fn after_restore(state: &AppState) -> Result<(), String> {
     disconnect(state)
 }
+#[derive(Serialize)]
+pub struct UploadPreview {
+    path: String,
+    size: usize,
+    fingerprint: String,
+}
+
+fn upload_path(conn: &Connection, file_id: &str, expected_path: &str) -> Result<String, String> {
+    safe_id(file_id)?;
+    let stored: String = conn.query_row(
+        "SELECT path FROM file_assets WHERE id=?1", [file_id], |r| r.get(0),
+    ).map_err(|_| "附件已不存在，请刷新后重试")?;
+    let path = crate::course_paths::resolve(conn, &stored)?;
+    if path.starts_with("gdrive:") || path.starts_with("cloud://") {
+        return Err("请选择本机文件，云端引用不能直接上传".into());
+    }
+    if path != expected_path {
+        return Err("附件位置已改变，请刷新后重新确认".into());
+    }
+    Ok(path)
+}
+
+fn upload_snapshot(config: &Config, file_id: &str, path: String) -> Result<(UploadPreview, Vec<u8>), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let file = std::fs::File::open(&path).map_err(|_| "无法读取本机文件")?;
+    let metadata = file.metadata().map_err(|_| "无法读取文件信息")?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
+        return Err("只能上传不超过20 MB的普通文件".into());
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_FILE + 1) as u64).read_to_end(&mut bytes).map_err(|_| "读取文件失败")?;
+    if bytes.len() != metadata.len() as usize {
+        return Err("文件正在变化，请稍后重试".into());
+    }
+    let mut digest = Sha256::new();
+    digest.update(json!([config.device_id, config.server_url, file_id, path]).to_string());
+    digest.update(&bytes);
+    let fingerprint = format!("{:x}", digest.finalize());
+    Ok((UploadPreview { path, size: bytes.len(), fingerprint }, bytes))
+}
+
+fn confirmed_bytes(config: &Config, id: &str, path: String, fingerprint: &str) -> Result<Vec<u8>, String> {
+    let (current, bytes) = upload_snapshot(config, id, path)?;
+    if current.fingerprint != fingerprint {
+        return Err("附件内容或设备连接已改变，请重新确认".into());
+    }
+    Ok(bytes)
+}
+
+#[tauri::command]
+pub async fn sync_prepare_upload(
+    state: State<'_, AppState>, file_id: String, expected_path: String,
+) -> Result<UploadPreview, String> {
+    let config = read_config(&state)?;
+    ensure_active(&state, &config)?;
+    let path = {
+        let conn = state.db.lock().map_err(|_| "数据库繁忙")?;
+        upload_path(&conn, &file_id, &expected_path)?
+    };
+    upload_snapshot(&config, &file_id, path).map(|(preview, _)| preview)
+}
+
 #[tauri::command]
 pub async fn sync_upload_file(
-    state: State<'_, AppState>,
-    file_id: String,
-    confirmed: bool,
+    state: State<'_, AppState>, file_id: String, expected_path: String,
+    fingerprint: String, confirmed: bool,
 ) -> Result<Value, String> {
     if !confirmed {
         return Err("上传文件内容需要本次明确确认".into());
     }
-    safe_id(&file_id)?;
-    { let conn = state.db.lock().map_err(|_| "数据库繁忙")?;
-      let path: Option<String> = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [&file_id], |r| r.get(0)).optional().map_err(sql_error)?;
-      if path.is_some_and(|p| p.starts_with("gdrive:")) { return Err("Drive 引用不支持云端附件内容操作".into()); }
-    }
-    sync_now(state.clone()).await?;
     let c = read_config(&state)?;
+    ensure_active(&state, &c)?;
     let path = {
         let conn = state.db.lock().map_err(|_| "数据库繁忙")?;
-        let enabled: bool = conn
-            .query_row("SELECT enabled FROM sync_runtime WHERE id=1", [], |r| {
-                r.get(0)
-            })
-            .map_err(sql_error)?;
-        if !enabled {
-            return Err("请先开启同步".into());
-        }
-        let stored: String = conn.query_row(
-            "SELECT path FROM file_assets WHERE id=?1",
-            [&file_id],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(sql_error)?;
-        crate::course_paths::resolve(&conn, &stored)?
+        upload_path(&conn, &file_id, &expected_path)?
     };
-    if path.starts_with("gdrive:") { return Err("Drive 引用不支持上传或下载文件内容".into()); }
-    if path.starts_with("cloud://") {
-        return Err("请先选择本机文件位置".into());
-    }
-    let file = std::fs::File::open(path).map_err(|_| "无法读取本机文件")?;
-    if file.metadata().map_err(|_| "无法读取文件信息")?.len() > MAX_FILE as u64 {
-        return Err("文件不能超过20 MB".into());
-    }
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    file.take((MAX_FILE + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "读取文件失败")?;
-    if bytes.len() > MAX_FILE {
-        return Err("文件不能超过20 MB".into());
-    }
+    let bytes = confirmed_bytes(&c, &file_id, path, &fingerprint)?;
     ensure_active(&state, &c)?;
     let token = secret(&c.device_id)?;
     let r = client()?
@@ -2212,31 +2274,22 @@ pub async fn sync_download_file(
         let mut conn = state.db.lock().map_err(|_| "数据库繁忙")?;
         let tx = conn.transaction().map_err(sql_error)?;
         let p = std::fs::canonicalize(&target).map_err(|_| "下载文件路径无效")?;
-        let old: String = tx
-            .query_row(
-                "SELECT path FROM file_assets WHERE id=?1",
-                [&file_id],
-                |r| r.get(0),
-            )
-            .map_err(sql_error)?;
-        tx.execute(
-            "UPDATE file_assets SET path=?2 WHERE id=?1",
-            params![file_id, crate::files::normal_path(&p)],
-        )
-        .map_err(sql_error)?;
-        crate::files::record_file_history(
-            &tx,
-            &file_id,
-            "",
-            "",
-            "relocated",
-            &crate::files::normal_path(&p),
-            &format!("下载云端文件；原位置：{old}"),
-        )?;
+        locate_download(&tx, &file_id, &crate::files::normal_path(&p))?;
         tx.commit().map_err(sql_error)
     };
     result
 }
+
+fn locate_download(tx: &rusqlite::Transaction<'_>, file_id: &str, path: &str) -> Result<(), String> {
+    let old: String = tx.query_row("SELECT path FROM file_assets WHERE id=?1", [file_id], |r| r.get(0))
+        .map_err(sql_error)?;
+    // A save-as choice on this device is not a shared rename or reference clear.
+    tx.execute("UPDATE sync_runtime SET replaying=1 WHERE id=1", []).map_err(sql_error)?;
+    tx.execute("UPDATE file_assets SET path=?2 WHERE id=?1", params![file_id, path]).map_err(sql_error)?;
+    tx.execute("UPDATE sync_runtime SET replaying=0 WHERE id=1", []).map_err(sql_error)?;
+    crate::files::record_file_history(tx, file_id, "", "", "relocated", path, &format!("下载云端文件，原位置 {old}"))
+}
+
 #[tauri::command]
 pub async fn sync_remove_cloud_file(
     state: State<'_, AppState>,
@@ -2319,6 +2372,133 @@ mod tests {
                 SyncCapabilities::default()
             );
         });
+    }
+
+    #[test]
+    fn upload_requires_the_displayed_path_and_the_confirmed_bytes_and_device() {
+        let conn = database();
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("a.pdf").to_string_lossy().into_owned();
+        let other = dir.join("b.pdf").to_string_lossy().into_owned();
+        std::fs::write(&path, b"first").unwrap();
+        std::fs::write(&other, b"first").unwrap();
+        conn.execute("INSERT INTO file_assets VALUES('f',?1)", [&path]).unwrap();
+        let mut config = Config::default();
+        let resolved = upload_path(&conn, "f", &path).unwrap();
+        let (preview, _) = upload_snapshot(&config, "f", resolved).unwrap();
+        let key = &preview.fingerprint;
+        assert_eq!(confirmed_bytes(&config, "f", path.clone(), key).unwrap(), b"first");
+        conn.execute("UPDATE file_assets SET path=?1 WHERE id='f'", [&other]).unwrap();
+        assert!(upload_path(&conn, "f", &path).is_err());
+        assert!(confirmed_bytes(&config, "f", other, key).is_err());
+        assert!(confirmed_bytes(&config, "another", path.clone(), key).is_err());
+        config.device_id = "other".into();
+        assert!(confirmed_bytes(&config, "f", path.clone(), key).is_err());
+        config.device_id.clear();
+        std::fs::write(&path, b"other").unwrap();
+        assert!(confirmed_bytes(&config, "f", path, key).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn remote_file(id: &str, seq: i64, data: Value) -> Entity {
+        Entity { entity_type: "file".into(), entity_id: id.into(), data: Some(data), seq }
+    }
+
+    #[test]
+    fn web_files_and_legacy_empty_paths_do_not_queue_invalid_patches() {
+        let mut conn = database();
+        enable(&conn);
+        let file = remote_file("f", 1, json!({"name":"web.pdf","size":32,"mime":"application/pdf"}));
+        replay(&mut conn, &response(vec![file], vec![])).unwrap();
+        seed_files(&conn).unwrap();
+        queue_deferred_course_paths(&conn).unwrap();
+        assert!(pending(&conn, 100).unwrap().is_empty());
+
+        conn.execute_batch("UPDATE sync_files SET course_path='' WHERE id='f';
+            INSERT INTO sync_outbox(entity_type,entity_id,data) VALUES('file','f',json_object('name','kept.pdf','course_path',''))").unwrap();
+        migrate(&conn).unwrap();
+        queue_deferred_course_paths(&conn).unwrap();
+        let ops = pending(&conn, 100).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].changes[0].data, Some(json!({"name":"kept.pdf"})));
+    }
+
+    #[test]
+    fn explicit_clear_detaches_portable_paths_without_erasing_local_files_or_echoing() {
+        let mut conn = database();
+        conn.execute("INSERT INTO file_assets VALUES('local','/private/local.pdf')", []).unwrap();
+        enable(&conn);
+        let remote = remote_file("remote", 1, json!({"name":"A.pdf","course_path":"course://c/A.pdf"}));
+        replay(&mut conn, &response(vec![remote], vec![])).unwrap();
+        let omitted = remote_file("remote", 2, json!({"mime":"application/pdf"}));
+        replay(&mut conn, &response(vec![omitted], vec![])).unwrap();
+        let path = |conn: &Connection, id: &str| conn.query_row("SELECT path FROM file_assets WHERE id=?1", [id], |r| r.get::<_,String>(0)).unwrap();
+        assert_eq!(path(&conn, "remote"), "course://c/A.pdf");
+        let clear = remote_file("remote", 3, json!({"course_path":null}));
+        let local = remote_file("local", 4, json!({"name":"local.pdf","course_path":null}));
+        replay(&mut conn, &response(vec![clear,local], vec![])).unwrap();
+        assert_eq!(path(&conn, "remote"), "cloud://remote");
+        assert_eq!(path(&conn, "local"), "/private/local.pdf");
+        seed_files(&conn).unwrap();
+        queue_deferred_course_paths(&conn).unwrap();
+        assert!(pending(&conn,100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_download_does_not_clear_the_shared_course_reference() {
+        let mut conn = database();
+        enable(&conn);
+        let remote = remote_file("f", 1, json!({"name":"A.pdf","course_path":"course://c/A.pdf"}));
+        replay(&mut conn, &response(vec![remote], vec![])).unwrap();
+        let tx = conn.transaction().unwrap();
+        locate_download(&tx, "f", "/private/copy.pdf").unwrap();
+        tx.commit().unwrap();
+        seed_files(&conn).unwrap();
+        queue_deferred_course_paths(&conn).unwrap();
+        assert!(pending(&conn,100).unwrap().is_empty());
+        let file: (String,String,String) = conn.query_row("SELECT path,name,course_path FROM file_assets JOIN sync_files USING(id)",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(file, ("/private/copy.pdf".into(),"A.pdf".into(),"course://c/A.pdf".into()));
+        conn.execute_batch("UPDATE sync_runtime SET enabled=0; UPDATE file_assets SET path='/private/renamed.pdf'").unwrap();
+        assert_eq!(conn.query_row("SELECT name FROM sync_files", [], |r| r.get::<_,String>(0)).unwrap(), "renamed.pdf");
+        assert!(pending(&conn,100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn portable_path_collision_preserves_both_identities_on_insert_and_update() {
+        let mut conn = database();
+        conn.execute("INSERT INTO file_assets VALUES('local','course://c/A.pdf')", []).unwrap();
+        enable(&conn);
+        for (seq, name) in [(1,"A.pdf"),(2,"B.pdf"),(3,"A.pdf")] {
+            let reference = format!("course://c/{name}");
+            let file = remote_file("remote", seq, json!({"name":name,"course_path":reference}));
+            replay(&mut conn, &response(vec![file], vec![])).unwrap();
+            let (path,shared): (String,String) = conn.query_row(
+                "SELECT path,course_path FROM file_assets JOIN sync_files USING(id) WHERE id='remote'", [],
+                |r| Ok((r.get(0)?,r.get(1)?)),
+            ).unwrap();
+            assert_eq!(path, if seq == 2 { "course://c/B.pdf" } else { "cloud://remote" });
+            assert_eq!(shared, reference);
+            assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='local'", [], |r| r.get::<_,String>(0)).unwrap(), "course://c/A.pdf");
+        }
+        assert!(pending(&conn,100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn readding_a_common_file_survives_an_acknowledged_delete_between_batches() {
+        let mut conn = database();
+        conn.execute_batch("CREATE TABLE common_files(course_id TEXT,file_id TEXT,kind TEXT,label TEXT,PRIMARY KEY(course_id,file_id));
+            INSERT INTO file_assets VALUES('f','cloud://f');
+            INSERT INTO common_files VALUES('c','f','other','old')").unwrap();
+        migrate(&conn).unwrap();
+        enable(&conn);
+        conn.execute_batch("DELETE FROM common_files; INSERT INTO common_files VALUES('c','f','other','new')").unwrap();
+        let ops = pending(&conn, 100).unwrap();
+        let deletion = Entity {entity_type:"common_file".into(),entity_id:"c:f".into(),data:None,seq:1};
+        replay(&mut conn, &response(vec![deletion], vec![ops[0].operation_id.clone()])).unwrap();
+        assert_eq!(pending(&conn, 100).unwrap().len(), 1);
+        assert_eq!(conn.query_row("SELECT label FROM common_files", [], |r| r.get::<_,String>(0)).unwrap(), "new");
     }
 
     fn database() -> Connection {

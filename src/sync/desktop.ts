@@ -37,7 +37,14 @@ export const desktopSync = {
   approve: (code: string) => invoke<void>('sync_approve_pair', { code }),
   revoke: (deviceId: string) => invoke<void>('sync_revoke_device', { deviceId }),
   disconnect: () => invoke<DesktopSyncStatus>('sync_disconnect'),
-  async upload(fileId: string, name: string) { if (!window.confirm(`上传“${name}”的完整内容到个人云端？\n仅本次上传；后续本地修改不会自动上传。`)) throw new Error('已取消上传'); await synchronize(); await invoke('sync_upload_file', { fileId, confirmed: true }); await synchronize() },
+  async upload(fileId: string, expectedPath: string) {
+    await synchronize()
+    const preview = await invoke<{ path: string; size: number; fingerprint: string }>('sync_prepare_upload', { fileId, expectedPath })
+    if (!window.confirm('上传以下文件的完整内容到个人云端？\n' + preview.path + '\n' + preview.size + ' 字节\n仅本次上传，后续修改不会自动上传。')) {
+      throw new Error('已取消上传')
+    }
+    await invoke('sync_upload_file', { fileId, expectedPath, fingerprint: preview.fingerprint, confirmed: true })
+  },
   async download(fileId: string, name: string) { const path = await save({ defaultPath: name }); if (!path) throw new Error('已取消下载'); if (!window.confirm('下载云端附件，并将此设备的附件定位到所选位置？不会覆盖已有文件。')) throw new Error('已取消下载'); await invoke('sync_download_file', { fileId, path, confirmed: true }) },
   async removeContent(fileId: string) { await invoke('sync_remove_cloud_file', { fileId }); const status=await desktopSync.status(); if(status.enabled) await synchronize() },
 }

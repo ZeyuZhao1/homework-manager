@@ -3,11 +3,13 @@ import { entityTypes, oversizedSyncTextField, syncLimits, type CloudSnapshot, ty
 export function validDriveId(value: unknown): value is string { return typeof value === 'string' && /^[-_A-Za-z0-9]{10,180}$/.test(value) }
 export function validResourceKey(value: unknown): value is string | undefined { return value === undefined || typeof value === 'string' && value.length <= 256 && /^[-_A-Za-z0-9]*$/.test(value) }
 
+type SyncPosition = { cursor: number; beforeBatch: number }
+
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message) } }
 export interface EntityStore {
   snapshot(): CloudSnapshot
   read(type: EntityType, id: string): SyncEntity | undefined
-  commit(operationId: string, changes: SyncMutation[]): void
+  commit(operationId: string, changes: SyncMutation[], position?: SyncPosition): void
 }
 const fields: Record<EntityType, string[]> = {
   semester: ['name','archived'], course: ['semester_id','name','code'],
@@ -75,11 +77,11 @@ export class SqlEntityStore implements EntityStore {
     return page
   }
   hasOperation(id:string){return this.sql.exec('SELECT id FROM operations WHERE id=?',id).toArray().length>0}
-  commit(operationId: string, changes: SyncMutation[]) {
+  commit(operationId: string, changes: SyncMutation[], position?: SyncPosition) {
     if (typeof operationId !== 'string' || operationId.length<1 || operationId.length>200 || !Array.isArray(changes) || changes.length>20000) throw new ApiError(400,'Invalid operation')
     this.storage.transactionSync(()=>{
       if (this.hasOperation(operationId)) return
-      for (const change of changes) this.apply(change)
+      for (const change of changes) this.apply(change, position)
       this.sql.exec('INSERT INTO operations(id) VALUES(?)',operationId)
     })
   }
@@ -93,13 +95,18 @@ export class SqlEntityStore implements EntityStore {
     this.sql.exec('INSERT INTO changes(type,id,data) VALUES(?,?,?)',type,id,encoded)
     this.sql.exec('INSERT INTO entities(type,id,data,seq) VALUES(?,?,?,?) ON CONFLICT(type,id) DO UPDATE SET data=excluded.data,seq=excluded.seq',type,id,encoded,this.cursor())
   }
-  private apply(change: SyncMutation) {
+  private apply(change: SyncMutation, position?: SyncPosition) {
     if (!change || !entityTypes.includes(change.entity_type) || typeof change.entity_id!=='string' || !/^[\w.:@-]{1,200}$/.test(change.entity_id)) throw new ApiError(400,'Invalid entity')
     const {entity_type:type,entity_id:id,data}=change
     const previous=this.read(type,id)
     if (data === null) { this.publish(type,id,null); this.cascade(type,id); return }
     if (!data || Array.isArray(data) || typeof data!=='object' || Object.keys(data).some(key=>!fields[type].includes(key))) throw new ApiError(400,'Unsupported field')
-    if (previous?.data===null) return // Explicit tombstones never resurrect through stale edits.
+    if (previous?.data === null) {
+      // A common-file association has a deterministic ID. Only a complete insert
+      // after observing the deletion (or deleting in this batch) may reuse it.
+      const observed = position && (previous.seq <= position.cursor || previous.seq > position.beforeBatch)
+      if (type !== 'common_file' || !observed || !fields.common_file.every(key => Object.hasOwn(data, key))) return
+    }
     const merged={...previous?.data,...data}
     if (type==='semester' && 'archived' in data && data.archived!==0 && data.archived!==1) throw new ApiError(400,'Invalid archive state')
     if (type==='setting' && !['theme','naming_template'].includes(id)) throw new ApiError(400,'Private setting')

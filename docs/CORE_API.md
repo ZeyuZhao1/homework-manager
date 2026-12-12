@@ -190,7 +190,7 @@ interface ModuleDescriptor {
 | `saveSemester(payload)` | `save_semester` | `Semester` | 学期 ID | 新增或覆盖；名称必填 |
 | `deleteSemester(id)` | `delete_semester` | 学期 ID | `void` | 至少保留一个学期；事务级联课程、作业和当前关联；不删磁盘文件 |
 | `saveCourse(payload)` | `save_course` | `Course` | 课程 ID | 新增或覆盖；名称必填；目录可以为空 |
-| `saveAssignment(payload)` | `save_assignment` | `Assignment` | 作业 ID | 事务写作业和自定义字段；更新最近值 |
+| `saveAssignment(payload, original?)` | `save_assignment` | 新建只传草稿，编辑另传打开时的 `Assignment` | 作业 ID | 事务内按字段合并，自定义字段按键合并。拒绝冲突或已删除的记录。新建重试只接受相同内容 |
 | `saveAssignmentsBatch(assignments, paths, fileRole)` | `save_assignments_batch` | 作业数组、路径数组、文件角色 | 作业 ID 数组 | 单事务创建全部作业，并把每个文件关联到每个作业；任一步失败全部回滚 |
 | `setAssignmentStatus(id, status)` | `set_assignment_status` | 作业 ID、状态 | `void` | 只写状态及更新时间，事务内执行周期作业钩子 |
 | `deleteAssignment(id)` | `delete_assignment` | 作业 ID | `void` | 写取消关联历史后删除；不删磁盘文件 |
@@ -284,6 +284,8 @@ interface NamingInput {
 }
 
 interface RenamePreview {
+  file_size: number
+  modified_at_ms: number
   file_id: string
   old_path: string
   new_path: string
@@ -295,7 +297,7 @@ interface RenamePreview {
 | 前端服务 | Tauri 命令 | 返回 | 行为 |
 | --- | --- | --- | --- |
 | `previewRename(linkId, naming)` | `preview_rename` | `RenamePreview` | 只计算目标，不修改文件或数据库 |
-| `renameFile(linkId, naming)` | `rename_file` | 改名记录 ID | 拒绝无变化和冲突；原地改名并事务更新路径与历史 |
+| `renameFile(linkId, naming, expected)` | `rename_file` | 改名记录 ID | `expected` 为已确认的完整 `RenamePreview`。重新计算并比对后执行排他改名，事务更新路径与历史 |
 | `undoRename(id)` | `undo_rename` | `void` | 仅撤回该文件最新有效改名；检查当前路径、原名占用及文件签名 |
 
 允许的命名模板占位符在 [README.md](../README.md#4-文档定位统一命名与撤回) 中列出。未知花括号占位符会导致预览失败。
@@ -337,7 +339,7 @@ interface RenamePreview {
 | `invokeModule<T>(moduleId, capability, input)` | `invoke_module` | 返回能力 `result` | 检查启用状态和能力；内置分派或启动外部原生/PowerShell 入口 |
 | 模块私有服务 | `manage_builtin_module` | `moduleId`、`operation`、`payload` / JSON | 检查内置模块与启用状态后，交给模块注册的管理分派；宿主不理解模块业务字段 |
 
-`invokeModule` 对外部模块应用 2 MB 请求、4 MB 输出和 120 秒超时。完整协议见 [MODULES.md](../MODULES.md)。
+`invokeModule` 对外部模块应用 2,000,000 字节输入、4,000,000 字节 stdout、64,000 字节 stderr 和 120 秒总超时。完整协议见 [MODULES.md](../MODULES.md)。
 
 关联文件的打印按钮默认使用核心系统打印，不依赖模块：
 
@@ -520,7 +522,8 @@ try {
 | `sync_revoke_device` | `deviceId`，撤销指定设备，释放其待完成基线保护 |
 | `sync_disconnect` | 清除本机连接，尽力注销远端；本地业务数据保留 |
 | `sync_recurring_action` | `operation,payload`，联网进行云节点生成、跳过与审核补齐 |
-| `sync_upload_file` | `fileId,confirmed`，只有本次明确确认才读取并上传实际内容 |
+| `sync_prepare_upload` | `fileId,expectedPath`，同步记录后核对界面路径，本机读取至多 20 MiB 加一个检测字节。返回 `{path,size,fingerprint}`，不发送内容 |
+| `sync_upload_file` | `fileId,expectedPath,fingerprint,confirmed`，本次确认后重新读取并验证文件、路径、内容及设备连接，发送通过验证的同一份字节 |
 | `sync_download_file` | `fileId,path,confirmed`，下载到不覆盖的绝对路径并更新本机定位及历史 |
 | `sync_remove_cloud_file` | `fileId`，移除云端内容可用性，不删除元数据或本地文件 |
 

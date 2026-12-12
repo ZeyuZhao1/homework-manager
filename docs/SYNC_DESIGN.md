@@ -59,7 +59,7 @@ Payloads mirror database rows except where explicitly narrowed. Each entity has 
 - assignment: its current domain fields and `custom_fields`; no local path fields.
 - file: `name,mime,size,cloud_version` (optional), nullable `course_path`. The latter is a validated `course://<course_id>/<relative_path>` reference; it carries only a course ID and paths inside that course. Absolute local `path` and course roots are never transmitted. Desktop resolves the reference against its own course directory; a device without that directory reports the asset as missing.
 - link: `assignment_id,file_id,role,page,chapter,problem,note`.
-- common_file: `course_id,file_id,kind,label`, ID `course_id:file_id`.
+- common_file: `course_id,file_id,kind,label`, ID `course_id:file_id`. Reuse of this composite ID after a tombstone requires a complete insert and either a request cursor at or beyond the deletion sequence or a deletion in the same atomic batch. Partial patches and stale inserts cannot restore it.
 - module_file_link: current fields excluding local paths.
 - setting: `{value}`, ID restricted to shared user-facing settings.
 - module_state: `{enabled}`, built-in modules only; external installation state stays local.
@@ -69,6 +69,10 @@ Payloads mirror database rows except where explicitly narrowed. Each entity has 
 - calendar: `semester_id,week1_start_date`, entity ID is semester ID.
 - history: path-free business audit fields only; file names are permitted, raw path-bearing details are not.
 - import_course_map: `module_id,account_key,remote_course_id,course_id`; import_link: `module_id,account_key,remote_course_id,remote_assignment_id,assignment_id,baseline`; import_ignored: same source identity plus `baseline`. These are business provenance, never authentication cookies or credentials. Opaque deterministic IDs identify the natural source key. Newly imported courses/assignments use versioned deterministic UUIDs; pre-existing UUIDs and links are preserved.
+
+Omitting `course_path` preserves the prior value and defaults to SQL NULL for new files. Explicit null detaches a portable reference without removing a local absolute path. When a path already belongs to another asset, the incoming ID keeps a local cloud placeholder and retains the shared reference in `sync_files`. Device-specific download locations outside course roots must not clear the shared reference.
+
+Desktop upload confirmation binds the device, service origin, file ID, resolved path and file bytes in a local SHA-256 fingerprint. The native layer compares the confirmed fingerprint against the same buffer it sends. The fingerprint and absolute path never enter the HTTP request.
 
 Remote application, cursor advancement and queue acknowledgements must be atomic. Pending unsent local changes must survive pulling newer server records. Parent deletion emits child tombstones. Reconnect and retries must be idempotent. Backup recovery suspends synchronization and re-establishes a baseline instead of replaying a rolled-back device identity/cursor.
 
