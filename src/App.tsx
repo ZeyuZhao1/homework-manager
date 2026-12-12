@@ -32,11 +32,11 @@ import { connectBrowserWatch, createSyncWatch } from './sync/watch'
 import { useMacosChrome } from './macosChrome'
 
 type View = 'overview' | 'course' | 'all' | 'files' | 'settings' | 'plans'
-const compactAssignmentFilters = [assignmentFilters[0], assignmentFilters[1], assignmentFilters[6]] as const
+const quickFilters: readonly Filter[] = ['open', 'all', 'submitted']
 const setupCopy = {
-  semester: ['先添加学期，再建立课程和作业。', '添加学期'],
-  archived: ['所有学期都已归档。', '管理学期'],
-  course: ['当前学期还没有课程。', '添加课程'],
+  semester: { title: '创建第一个学期', hint: '添加学期后，就可以按课程整理作业。', action: '添加学期' },
+  archived: { title: '所有学期都已归档', hint: '在设置中添加新学期，或恢复已归档的学期。', action: '管理学期' },
+  course: { title: '当前学期还没有课程', hint: '先添加一门课程，再记录作业和截止时间。', action: '添加课程' },
 } as const
 
 function isUpcoming(item: Assignment, now: number) {
@@ -98,7 +98,7 @@ function App() {
         event.preventDefault(); detailRef.current?.querySelector<HTMLButtonElement>('.mobile-detail-bar button')?.click()
       }
       if (event.key !== 'Tab' || !detailRef.current?.contains(document.activeElement)) return
-      const targets = Array.from(detailRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter(element => element.getClientRects().length)
+      const targets = Array.from(detailRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), summary, a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter(element => element.getClientRects().length)
       const first = targets[0], last = targets[targets.length - 1]
       if (event.shiftKey && (document.activeElement === first || document.activeElement === detailRef.current)) { event.preventDefault(); last?.focus() }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
@@ -112,10 +112,16 @@ function App() {
   }, [isMobile, mobileDetailOpen])
   useEffect(() => {
     if (!moreOpen) return
-    const dismiss = (event: PointerEvent) => { if (!moreRef.current?.contains(event.target as Node)) setMoreOpen(false) }
+    const dismiss = (event: PointerEvent | FocusEvent) => { if (!moreRef.current?.contains(event.target as Node)) setMoreOpen(false) }
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { setMoreOpen(false); moreRef.current?.querySelector('button')?.focus() } }
-    document.addEventListener('pointerdown', dismiss); document.addEventListener('keydown', escape)
-    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape) }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
   }, [moreOpen])
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   useEffect(() => {
@@ -153,6 +159,7 @@ function App() {
   const [assignmentGroups, setAssignmentGroups] = useState<AssignmentGroup[]>([])
   const [filter, setFilter] = useState<Filter>('open')
   const [search, setSearch] = useState('')
+  const [filtersExpanded, setFiltersExpanded] = useState(false)
   const [searchScope, setSearchScope] = useState<SearchScope>(emptySearchScope)
   const [searchReset, setSearchReset] = useState(0)
   const [filesVisited, setFilesVisited] = useState(false)
@@ -416,7 +423,14 @@ function App() {
     setSearch(value)
     if (service.isMacDesktop) setSearchReset(++searchRevision.current)
   }
-  const clearSearch = () => restoreSearch('')
+  const changeSearch = (value: string) => {
+    setSearch(value)
+    setSelectedId('')
+  }
+  const clearSearch = () => {
+    restoreSearch('')
+    setSelectedId('')
+  }
   const hasSearchScope = acrossSemesters || !!searchCourseId || !!(view === 'all' && (searchScope.from || searchScope.to))
   const clearAssignmentFilters = () => { clearSearch(); setSearchScope(emptySearchScope); selectFilter('all') }
   const changeSearchScope = (scope: SearchScope) => { setSearchScope(scope); setSelectedId(''); setSelectedGroupId('') }
@@ -432,11 +446,17 @@ function App() {
   const navigate = (next: View, nextSemester = semesterId, nextCourse = courseId, override?: { filter: Filter; assignment?: string }) => {
     const key = `${nextSemester}:${next}:${next === 'course' ? nextCourse : ''}`
     if (key === viewKey && !override) return
-    viewMemory.current.set(viewKey, { filter, search, scope: searchScope, assignment: selectedId, group: selectedGroupId, scroll: scrollAreas().map(area => area?.scrollTop || 0) })
+    viewMemory.current.set(viewKey, {
+      filter, search, scope: searchScope,
+      assignment: view === 'files' || detailParentId ? '' : selectedId,
+      group: detailParentId || selectedGroupId,
+      scroll: scrollAreas().map(area => area?.scrollTop || 0),
+    })
     const previous = override ? undefined : viewMemory.current.get(key)
     const assignment = override?.assignment || (previous?.assignment && snapshot?.assignments.some(item => item.id === previous.assignment) ? previous.assignment : '')
     nextScroll.current = previous?.scroll || []
     if (key === viewKey) { scrollAreas().forEach(area => { if (area) area.scrollTop = 0 }); nextScroll.current = null }
+    setFiltersExpanded(false)
     setSemesterId(nextSemester); setCourseId(nextCourse); setView(next)
     setDetailParentId(''); setMoreOpen(false)
     setFilter(override?.filter || previous?.filter || 'open'); restoreSearch(previous?.search || '')
@@ -451,6 +471,7 @@ function App() {
   const showAssignments = (nextFilter: OverviewFilter) => navigate('all', semesterId, courseId, { filter: nextFilter })
   const openOverviewAssignment = (id: string) => {
     detailOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setBackToFiles(false)
     setDetailParentId(''); setSelectedId(id); setSelectedGroupId(''); setMobileDetailOpen(true); setMoreOpen(false)
   }
   const openOverviewGroup = (id: string) => {
@@ -459,14 +480,25 @@ function App() {
   }
   const seriesScrollArea = () => detailRef.current?.querySelector('.mobile-detail-body') ||
     document.querySelector('.compact-assignment-inspector .modal-body') ||
-    mainRef.current?.querySelector('.detail-series:not([hidden])') || mainRef.current
+    (service.isMacDesktop ? inspectorRef.current?.querySelector('.detail-series') : inspectorRef.current)
+  useLayoutEffect(() => {
+    const pane = inspectorRef.current
+    if (!pane || (!selectedId && !selectedGroupId)) return
+    pane.scrollTop = 0
+    // A keyboard user should reach the new detail without tabbing through the list.
+    const focused = document.activeElement
+    if (focused?.matches(':focus-visible') && focused.closest('.task-workspace-list')) {
+      pane.focus({ preventScroll: true })
+    }
+  }, [selectedId, selectedGroupId])
   const openGroupAssignment = (id: string) => {
     parentDetail.current = { scrollTop: seriesScrollArea()?.scrollTop || 0, focus: document.activeElement instanceof HTMLElement ? document.activeElement : null }
     setDetailParentId(selectedGroupId); setSelectedGroupId(''); setSelectedId(id); setMobileDetailOpen(true)
     requestAnimationFrame(() => {
-      const body = detailRef.current?.querySelector('.mobile-detail-body') || document.querySelector('.compact-assignment-inspector .modal-body')
+      const body = detailRef.current?.querySelector('.mobile-detail-body') || document.querySelector('.compact-assignment-inspector .modal-body') || inspectorRef.current
       if (body) body.scrollTop = 0
-      detailRef.current?.focus({ preventScroll: true })
+      const target = detailRef.current || inspectorRef.current || document.querySelector<HTMLElement>('.compact-assignment-inspector')
+      target?.focus({ preventScroll: true })
     })
   }
   const closeDetail = () => {
@@ -550,6 +582,13 @@ function App() {
     setSelectedId('')
     setSelectedGroupId('')
   }
+  const activeFilter = assignmentFilters.find(option => option.id === filter)
+  const extraFilter = !quickFilters.includes(filter)
+  const scopeSummary = [
+    acrossSemesters && '跨学期',
+    searchCourseId && availableSearchCourse?.name,
+    view === 'all' && (searchScope.from || searchScope.to) && '已选日期',
+  ].filter(Boolean).join(' · ')
   const inboxLabel = pendingImportCount ? `导入待审核 (${pendingImportCount})` : '导入待审核'
   const showInbox = syncModules.length > 0
   const semesters = snapshot?.semesters
@@ -581,7 +620,7 @@ function App() {
       const course = semesterCourses.find(item => item.id === value)
       if (course) setCourseEditor(course)
     }
-    else if (action === 'search' && showSearch && revision === searchRevision.current) setSearch(value)
+    else if (action === 'search' && showSearch && revision === searchRevision.current) changeSearch(value)
     else if (action === 'filter' && showSearch) {
       const next = assignmentFilters.find(option => option.id === value)
       if (next) selectFilter(next.id)
@@ -626,6 +665,8 @@ function App() {
     : !semesterId ? 'archived'
     : !semesterCourses.length && !archivedView ? 'course'
     : null
+  // Keep cross-semester search available when only the current semester is empty.
+  const setupOnly = !!setup && !(view === 'all' && snapshot.courses.some(course => !archivedSemesters.has(course.semester_id)))
   const startSetup = () => {
     if (setup === 'semester') setSemesterEditor({ id: '', name: '', source_root: '' })
     if (setup === 'archived') chooseView('settings')
@@ -644,7 +685,7 @@ function App() {
 
       {(view === 'course' || view === 'overview' || view === 'all' || view === 'plans') ? <>
         <div className="page-header">
-          <div><h1>{view === 'course' ? activeCourse?.name || '课程' : view === 'overview' ? '待办' : view === 'plans' ? '周期计划' : '作业'}</h1>{view !== 'overview' ? <p>{view === 'plans' ? `${overviewGroups.length} 个计划` : `${scoped.length} 项作业 · ${openCount} 项未提交`}</p> : null}</div>
+          <div><h1>{view === 'course' ? activeCourse?.name || '课程' : view === 'overview' ? '待办' : view === 'plans' ? '周期计划' : '作业'}</h1>{!setupOnly && view !== 'overview' ? <p>{view === 'plans' ? `${overviewGroups.length} 个计划` : `${scoped.length} 项作业 · ${openCount} 项未提交`}</p> : null}</div>
           {!setup ? <div className="header-actions desktop-actions">
             {!nativeChrome && showInbox ? <button className="button button-quiet" onClick={() => setImportInboxOpen(true)}><Inbox size={17}/>{inboxLabel}</button> : null}
             {showAddAssignment ? webActions.map(module => <module.Action key={module.id} onOpen={() => setActiveModuleId(module.id)} />) : null}
@@ -652,7 +693,10 @@ function App() {
           </div> : null}
           {!setup && isMobile && (!nativeChrome || webActions.length > 0) ? <div className="mobile-header-actions"><div className="mobile-more" ref={moreRef}>
             <button className="mobile-create glass-control glass-control-accent" aria-label="新增" aria-expanded={moreOpen} aria-controls="mobile-create-actions" onClick={() => setMoreOpen(open => !open)}><Plus size={23} /></button>
-            {moreOpen ? <div className="mobile-more-menu" id="mobile-create-actions" onClick={() => setMoreOpen(false)}>
+            {moreOpen ? <div className="mobile-more-menu" id="mobile-create-actions" onClick={() => {
+              moreRef.current?.querySelector('button')?.focus({ preventScroll: true })
+              setMoreOpen(false)
+            }}>
               {!nativeChrome ? <button className="button button-quiet" disabled={!canAddAssignment} onClick={addCurrentItem}><Plus size={17} />{view === 'plans' ? '新建周期计划' : '新建作业'}</button> : null}
               {showAddAssignment ? webActions.map(module => <module.Action key={module.id} onOpen={() => setActiveModuleId(module.id)} />) : null}
               {!nativeChrome && showPlans && view !== 'plans' ? <button className="button button-quiet" onClick={() => chooseView('plans')}><Repeat2 size={17} />管理周期计划</button> : null}
@@ -661,11 +705,12 @@ function App() {
             </div> : null}
           </div></div> : null}
         </div>
-        {setup ? <section className="workspace-setup" aria-label="学习空间设置">
-          <p>{setupCopy[setup][0]}</p>
-          <button className="button button-primary" type="button" onClick={startSetup}>{setupCopy[setup][1]}</button>
+        {setup ? <section className="workspace-setup" data-standalone={setupOnly || undefined} aria-label="学习空间设置">
+          {setupOnly && (setup === 'course' ? <BookOpen size={30} aria-hidden="true" /> : <CalendarDays size={30} aria-hidden="true" />)}
+          <div><h2>{setupCopy[setup].title}</h2><p>{setupCopy[setup].hint}</p></div>
+          <button className="button button-primary" type="button" onClick={startSetup}>{setupCopy[setup].action}</button>
         </section> : null}
-        <div className="task-workspace" data-has-detail={!!detailContent && !compactInspector && !isMobile || undefined} data-native-compact-detail={nativeCompactDetail || undefined}>
+        {!setupOnly && <div className="task-workspace" data-has-detail={!!detailContent && !compactInspector && !isMobile || undefined} data-native-compact-detail={nativeCompactDetail || undefined}>
           <div className="task-workspace-list" inert={nativeCompactDetail || undefined}>
             {view === 'overview' ? !setup && <Overview key={semesterId} assignments={scoped} groups={overviewGroups} courses={semesterCourses} onOpenAssignment={openOverviewAssignment} onOpenGroup={openOverviewGroup} onViewAll={showAssignments} selectedId={isMobile && !mobileDetailOpen ? '' : selectedId} /> : view === 'plans' ? <>
               {overviewGroups.length ? <AssignmentTable mode="plans" items={[]} courses={snapshot.courses} selectedId="" onSelect={openOverviewAssignment} filesFor={filesFor} groupRows={overviewGroups.flatMap(group => {
@@ -675,17 +720,33 @@ function App() {
                 return [{ id: group.id, sortAt: group.next_at, node: <Row group={group} selected={selectedGroupId === group.id} courseName={snapshot.courses.find(course => course.id === group.course_id)?.name || '课程'} fileCount={snapshot.module_file_links.filter(link => link.module_id === group.module_id && link.owner_id === group.id).length} onSelect={() => openOverviewGroup(group.id)} /> }]
               })} /> : <div className="empty-list"><Repeat2 size={28}/><strong>尚无周期计划</strong><span>安排每周或按序生成的作业。</span><button className="button button-primary" disabled={!semesterCourses.length} onClick={openPlanEditor}>新建周期计划</button></div>}
             </> : <>
-              <div className="assignment-list-controls">
+              <div className="assignment-list-controls" data-expanded={filtersExpanded || undefined}>
               {!nativeChrome ? <div className="section-heading assignment-toolbar">
                 {view === 'course' ? <select className="mobile-course-filter" aria-label="切换课程" value={courseId} onChange={event => event.target.value ? openCourse(event.target.value) : chooseView('all')}><option value="">全部课程</option>{semesterCourses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select> : null}
-                <div className="search-field"><Search size={16} aria-hidden="true" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索作业" aria-label="搜索作业" />{search ? <button className="search-clear" type="button" aria-label="清空搜索" onClick={event => { clearSearch(); event.currentTarget.parentElement?.querySelector('input')?.focus() }}><X size={15} aria-hidden="true" /></button> : null}</div>
+                <div className="search-field"><Search size={16} aria-hidden="true" /><input value={search} onChange={event => changeSearch(event.target.value)} placeholder="搜索作业" aria-label="搜索作业" />{search ? <button className="search-clear" type="button" aria-label="清空搜索" onClick={event => { clearSearch(); event.currentTarget.parentElement?.querySelector('input')?.focus() }}><X size={15} aria-hidden="true" /></button> : null}</div>
+                {view === 'all' ? <button className="scope-toggle" type="button" aria-label="筛选与视图" aria-controls="assignment-options"
+                  aria-expanded={filtersExpanded} data-active={hasSearchScope || undefined} onClick={() => setFiltersExpanded(open => !open)}>
+                  <SlidersHorizontal size={16} aria-hidden="true" />筛选
+                </button> : null}
               </div> : null}
-              {!nativeChrome ? <div className="filter-tabs" aria-label="筛选作业状态">{(isMobile ? compactAssignmentFilters : assignmentFilters).map(({ id: key, name: label }) => <button aria-pressed={filter === key} className={filter === key ? 'active' : ''} onClick={() => selectFilter(key)} key={key}>{label}</button>)}
-                {isMobile ? <label className={`mobile-filter-more${['doing', 'done', 'overdue', 'week', 'today', 'planned'].includes(filter) ? ' is-filtered' : ''}`}><SlidersHorizontal size={19} />{filter === 'doing' ? <span>进行中</span> : filter === 'done' ? <span>待提交</span> : filter === 'overdue' ? <span>已逾期</span> : filter === 'today' ? <span>今日截止</span> : filter === 'week' ? <span>7 天内</span> : filter === 'planned' ? <span>已安排开始</span> : null}<select aria-label="筛选状态" value={filter} onChange={event => selectFilter(event.target.value as Filter)}><option value="open">未提交</option><option value="all">全部</option><option value="doing">进行中</option><option value="done">待提交</option><option value="overdue">已逾期</option><option value="today">今日截止</option><option value="week">7 天内</option><option value="submitted">已提交</option><option value="planned">已安排开始</option></select></label> : null}
+              {!nativeChrome ? <div className="filter-tabs" role="group" aria-label="筛选作业状态">
+                {assignmentFilters.map(({ id, name }) => <button key={id} type="button" data-quick={quickFilters.includes(id) || undefined}
+                  aria-pressed={filter === id} className={filter === id ? 'active' : ''} onClick={() => selectFilter(id)}>{name}</button>)}
+                <label className={`mobile-filter-more${extraFilter ? ' is-filtered' : ''}`}>
+                  <span>{extraFilter ? activeFilter?.name : '更多'}</span><ChevronDown size={14} aria-hidden="true" />
+                  <select aria-label="筛选状态" value={filter} onChange={event => selectFilter(event.target.value as Filter)}>
+                    {assignmentFilters.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                </label>
               </div> : null}
               {view === 'all' ? <AssignmentSearchControls criteria={{ ...searchScope, course: searchCourseId, filter, query: search }}
                 courses={snapshot.courses.filter(course => !archivedSemesters.has(course.semester_id) || course.semester_id === semesterId && !acrossSemesters)} semesters={visibleSemesters} semesterId={semesterId} onScope={changeSearchScope} onApply={applySavedView} /> : null}
-              <div className="workspace-results"><span role="status" aria-busy={search !== deferredSearch}>{search !== deferredSearch ? '正在筛选…' : `${assignmentFilters.find(option => option.id === filter)?.name ?? '全部'} · ${visibleAssignments.length} 项`}</span>{search || hasSearchScope || !['open', 'all'].includes(filter) ? <button onClick={clearAssignmentFilters}>清除筛选</button> : null}</div>
+              <div className="workspace-results">
+                <span role="status" aria-busy={search !== deferredSearch}>
+                  {search !== deferredSearch ? '正在筛选…' : <>{activeFilter?.name}{scopeSummary && <span className="scope-summary"> · {scopeSummary}</span>} · {visibleAssignments.length} 项</>}
+                </span>
+                {search || hasSearchScope || !['open', 'all'].includes(filter) ? <button onClick={clearAssignmentFilters}>清除筛选</button> : null}
+              </div>
               </div>
               <AssignmentTable items={visibleAssignments} courses={snapshot.courses} groupLabels={groupLabels} semesters={acrossSemesters ? semesterNames : undefined} searchMatches={searchMatches} sortByStart={filter === 'planned'} selectedId={isMobile && !mobileDetailOpen ? '' : selected?.id || ''} onSelect={openOverviewAssignment} filesFor={filesFor}
                 emptyFiltered={!!deferredSearch || hasSearchScope || filter !== 'all' && scoped.length > 0} onResetFilters={clearAssignmentFilters} />
@@ -693,6 +754,8 @@ function App() {
           </div>
           {!isMobile && !compactInspector && detailContent ? <aside className="task-workspace-detail" ref={inspectorRef} tabIndex={-1}
             aria-label="当前选择的详情" onKeyDown={event => {
+              // Portalled workflow dialogs handle their own Escape before the inspector.
+              if (!event.currentTarget.contains(event.target as Node)) return
               if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || document.querySelector('[role="menu"]')) return
               event.preventDefault()
               if (detailParentId) closeDetail()
@@ -704,7 +767,7 @@ function App() {
             </div> : null}
             {detailContent}
           </aside> : null}
-        </div>
+        </div>}
       </> : null}
       {filesVisited ? <div hidden={view !== 'files'} style={view === 'files' ? { display: 'contents' } : undefined}><FilesPage snapshot={snapshot} onRelink={relink} onBatchApplied={async count => {
         await refresh()
@@ -713,6 +776,7 @@ function App() {
       }} onOpenAssignment={id => {
         const assignment = snapshot.assignments.find(item => item.id === id)
         const course = assignment && courseById.get(assignment.course_id)
+        if (isMobile && course) { openOverviewAssignment(id); return }
         if (course) { navigate('course', course.semester_id, course.id, { filter: 'all', assignment: id }); setBackToFiles(true) }
       }} onUndo={id => { void run(() => service.undoRename(id), '文件名已撤回') }} /></div> : null}
       {view === 'settings' ? <><SettingsPage snapshot={themePreview ? { ...snapshot, settings: { ...snapshot.settings, theme: themePreview } } : snapshot} onThemeChange={setTheme} onSaveSettings={payload => { void saveSettings(payload) }} onEditCourse={setCourseEditor} onAddSemester={() => setSemesterEditor({ id: '', name: '', source_root: '' })} onDeleteSemester={id => { void deleteSemester(id) }} onToggleSemesterArchive={semester => {
@@ -740,8 +804,8 @@ function App() {
       }} /></> : null}
     </main>
     {isMobile && !nativeChrome ? <nav className="mobile-bottom-nav" aria-label="主导航" inert={mobileDetailOpen || undefined}>{([{ key: 'overview', label: '待办', Icon: ClipboardList }, { key: 'all', label: '作业', Icon: FileText }, { key: 'files', label: '文件', Icon: Folder }, { key: 'settings', label: '设置', Icon: Settings2 }] as const).map(({key, label, Icon}) => <button key={key} className={view === key || key === 'all' && (view === 'course' || view === 'plans') ? 'active' : ''} aria-current={view === key || key === 'all' && (view === 'course' || view === 'plans') ? 'page' : undefined} onClick={() => chooseView(key)}><Icon size={21} strokeWidth={1.8} /><span>{label}</span></button>)}</nav> : null}
-    {isMobile && mobileDetailOpen ? <section className="mobile-detail-screen" ref={detailRef} tabIndex={-1} role="dialog" inert={detailCovered || undefined} aria-modal={!detailCovered} aria-label={selectedGroup ? '周期作业详情' : '作业详情'}><div className="mobile-detail-bar"><button className="glass-control" onClick={closeDetail} aria-label={detailParentId ? '周期计划' : '返回'} title={detailParentId ? '周期计划' : '返回'}><ChevronLeft size={21} /></button><span>{selectedGroup ? '周期作业' : '作业详情'}</span></div><div className="mobile-detail-body">{detailContent || <p>这项作业已不在当前列表中。请返回查看其他作业。</p>}</div></section> : null}
-    {compactInspector && detailContent ? <Modal title={selectedGroup ? '周期计划详情' : '作业详情'} className="compact-assignment-inspector" onClose={dismissInspector}>{inspectorTools}{detailContent}</Modal> : null}
+    {isMobile && mobileDetailOpen ? <section className="mobile-detail-screen" ref={detailRef} tabIndex={-1} role="dialog" inert={detailCovered || undefined} aria-modal={!detailCovered} aria-label={selectedGroup ? '周期计划详情' : '作业详情'}><div className="mobile-detail-bar"><button className="glass-control" onClick={closeDetail} aria-label={view === 'files' ? '返回文件' : detailParentId ? '周期计划' : '返回'} title={detailParentId ? '周期计划' : '返回'}><ChevronLeft size={21} /></button><span>{selectedGroup ? '周期计划' : '作业详情'}</span></div><div className="mobile-detail-body">{detailContent || <p>这项作业已不在当前列表中。请返回查看其他作业。</p>}</div></section> : null}
+    {compactInspector && view !== 'files' && detailContent ? <Modal title={selectedGroup ? '周期计划详情' : '作业详情'} className="compact-assignment-inspector" onClose={detailParentId ? closeDetail : dismissInspector}>{inspectorTools}{detailContent}</Modal> : null}
     {restorePreview ? <RestoreBackupDialog preview={restorePreview} onClose={() => {
       void service.cancelRestore(restorePreview.token).catch(error => setToast(errorText(error)))
       setRestorePreview(null)

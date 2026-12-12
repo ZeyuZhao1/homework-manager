@@ -62,8 +62,9 @@
   .app-shell[data-view] .filter-tabs button { flex: none; padding: 12px 0 11px; min-height: 44px; font-size: 14px; font-weight: 500; }
   .app-shell[data-view] .filter-tabs button.active { font-weight: 700; }
   .mobile-bottom-nav {
-    position: fixed; z-index: 15; bottom: max(12px, var(--mobile-safe-bottom));
-    left: 50%; right: auto; transform: translateX(-50%);
+    /* Keep the navigation outside the scrolling pane, including in landscape. */
+    flex: none;
+    margin: 6px auto max(12px, var(--mobile-safe-bottom));
     width: min(420px, calc(100% - 32px)); height: 68px;
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px;
     padding: 5px; border: 1px solid rgba(255,255,255,.7); border-radius: 999px;

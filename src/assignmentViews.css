@@ -78,7 +78,7 @@
 }
 .detail-panel .file-name-link > svg { flex: none; }
 
-@container task-list (max-width: 480px) {
+@container task-list (max-width: 560px) {
   .app-shell:not([data-touch-layout]) .assignment-table { display: block; }
   .app-shell:not([data-touch-layout]) .assignment-table thead,
   .app-shell:not([data-touch-layout]) .assignment-table .assignment-row > td:not(:first-child) { display: none; }
@@ -125,3 +125,22 @@
   width: auto;
   padding-inline: 12px;
 }
+
+.detail-field .overdue-label {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 1px 7px;
+  border-radius: 8px;
+  background: var(--red-soft);
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+.assignment-table .assignment-row > td:nth-child(3) {
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+.assignment-table .assignment-row.selected td:first-child { box-shadow: inset 3px 0 var(--blue); }
+.assignment-table .assignment-title-button > span { text-wrap: pretty; }
+.assignment-table .table-title .assignment-series-label { margin-top: 3px; }
+.assignment-table .assignment-title-button:focus-visible { outline-offset: 2px; }

@@ -165,7 +165,9 @@
 }
 .file-workspace .file-page-actions:empty { display: none; }
 .file-name-action {
-  display: inline;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   max-width: 100%;
   padding: 0;
   background: none;
@@ -175,7 +177,7 @@
   text-align: start;
 }
 .file-name-action { overflow-wrap: anywhere; }
-.file-name-action svg { vertical-align: -.16em; margin-inline-start: 6px; color: var(--blue); }
+.file-name-action svg { flex: none; align-self: flex-start; margin-top: .25em; color: var(--blue); }
 .file-name-action:hover { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
 .file-name-action:focus-visible, .file-transfer-options > summary:focus-visible {
   outline: 2px solid var(--blue);
@@ -183,6 +185,7 @@
   border-radius: 3px;
 }
 .file-transfer-options { min-width: 0; }
+.file-transfer-options:not([open]) > :not(summary) { display: none; }
 .file-transfer-options[open] { flex-basis: 100%; }
 .file-transfer-options > summary {
   display: inline-flex;
@@ -256,3 +259,9 @@
 
 .workspace-settings .semester-settings-heading { flex-wrap: wrap; }
 .workspace-settings .semester-settings-heading > div { flex-basis: 120px; }
+@media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
+  .workspace-settings .semester-settings-heading { gap: 8px; justify-content: flex-start; align-items: center; }
+  .workspace-settings .semester-settings-heading > div { flex-basis: 100%; }
+  .workspace-settings .semester-settings-heading > .icon-button { margin-inline-start: auto; }
+  .workspace-settings .semester-settings-heading > .button { min-height: 44px; }
+}

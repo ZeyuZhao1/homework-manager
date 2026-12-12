@@ -43,7 +43,7 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
     const next = existing ? views.map(view => view.id === existing.id ? item : view) : [...views, item]
     if (write(next)) { setChoice(item.id); setEditing(false) }
   }
-  return <div className="assignment-search-options" aria-label="作业搜索条件">
+  return <div id="assignment-options" role="group" className="assignment-search-options" aria-label="作业搜索条件">
     <div className="assignment-search-row">
       <select aria-label="搜索学期范围" value={criteria.semester} onChange={event => {
         const semester = event.target.value === 'all' ? 'all' : 'current'

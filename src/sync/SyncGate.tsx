@@ -1,16 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import { BookOpen } from 'lucide-react'
 import { isTauri } from '@tauri-apps/api/core'
 import type { PairRequest, PairResult } from './protocol'
 import { SessionRequired, webSync } from './web'
 import { IdentityProviders } from './IdentityProviders'
 import { StartupScreen } from '../StartupScreen'
-import { authFeedback } from './authFeedback'
-
-function connectionError(error: unknown) {
-  if (error instanceof TypeError) return '无法连接个人云端，请检查网络后重试'
-  return error instanceof Error ? error.message : '无法连接个人云端'
-}
+import { authFeedback, connectionError } from './authFeedback'
 
 export function SyncGate({ children }: { children: ReactNode }) {
   const [feedback, setFeedback] = useState(() => isTauri() ? null : authFeedback(window.location.search))
@@ -56,7 +52,7 @@ export function SyncGate({ children }: { children: ReactNode }) {
   if (ready && !authorization) return <>{notice}{children}</>
   if (!authorization) return <>{notice}<StartupScreen error={error} onRetry={() => void initialize()} /></>
   return <main className="sync-gate"><section className="settings-card sync-gate-card">
-    <header className="sync-gate-heading"><span className="sync-gate-mark" aria-hidden="true">簿</span><div><h1>作业簿</h1><p>连接你的个人学习空间</p></div></header>
+    <header className="sync-gate-heading"><span className="sync-gate-mark" aria-hidden="true"><BookOpen size={24} /></span><div><h1>作业簿</h1><p>连接你的个人学习空间</p></div></header>
     {notice}
     {authorization ? <>
       <div className="sync-connect-form"><label className="form-field">设备名称<input value={name} onChange={e => setName(e.target.value)} autoComplete="off" /></label><label className="checkbox-label"><input type="checkbox" checked={bootstrap} onChange={e => setBootstrap(e.target.checked)} />首次建立个人云端</label>

@@ -41,7 +41,7 @@ export function urlIsSafe(value: string) { try { return ['http:', 'https:'].incl
 
 const dialogStack: HTMLElement[] = []
 let originalBodyOverflow = ''
-const focusableControls = 'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+const focusableControls = 'button:not(:disabled), summary, [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () => void) {
   const close = useRef(onClose)
@@ -146,11 +146,11 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
         <td>
           <button type="button" className="table-title assignment-title-button" aria-current={selected || undefined} aria-label={`打开作业：${item.title}`}>
             <FileText size={18} strokeWidth={1.8} aria-hidden="true" />
-            <span>{item.title}{seriesTitle ? <small className="assignment-series-label">{seriesTitle} · 周期作业</small> : null}</span>
+            <span>{item.title}{seriesTitle ? <small className="assignment-series-label" title={`周期作业 · ${seriesTitle}`}>{seriesTitle}</small> : null}</span>
           </button>
           {sortByStart ? <small className="assignment-search-match">计划开始 {fullDate(getPlannedStart(item))}</small> : null}
           {match ? <small className="assignment-search-match" title={match}>匹配：{match}</small> : null}
-          <AssignmentMobileSummary course={course} status={status} due={item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '未设截止时间'} overdue={overdue} extra={seriesTitle ? `${seriesTitle} · 周期作业` : fileCount ? `${fileCount} 个附件` : undefined} />
+          <AssignmentMobileSummary course={course} status={status} due={item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '未设截止时间'} overdue={overdue} extra={seriesTitle ? '周期作业' : fileCount ? `${fileCount} 个附件` : undefined} />
         </td>
         <td title={course}>{course}</td>
         <td><span className={overdue ? 'date-overdue' : ''}>{item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '—'}</span></td>
@@ -162,7 +162,7 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
     }
   }), ...groupRows.map(row => ({key:`group-${row.id}`,sortAt:row.sortAt||'9999',node:row.node}))]
   if (groupRows.length) rows.sort((a,b)=>a.sortAt.localeCompare(b.sortAt))
-  return <div className="assignment-table-wrap"><table className="assignment-table"><thead><tr><th scope="col">{mode === 'plans' ? '计划' : '作业'}</th><th scope="col">课程</th><th scope="col">{mode === 'plans' ? '下次截止' : '截止时间'}</th><th scope="col">状态</th><th scope="col">提交位置</th><th scope="col">文件</th><th aria-label="打开详情" /></tr></thead><tbody>{rows.map(row => <Fragment key={row.key}>{row.node}</Fragment>)}</tbody></table>{count < sortedItems.length ? <div className="assignment-list-more"><span>已显示 {visibleItems.length} / {sortedItems.length} 项</span><button type="button" onClick={() => setShown({ key: listKey, count: count + 100 })}>显示更多</button></div> : null}{rows.length === 0 ? <div className="empty-list"><CheckCircle2 size={26} aria-hidden="true" /><strong>{emptyFiltered ? '没有符合条件的作业' : '这里还没有作业'}</strong>{emptyFiltered ? <button className="button button-quiet" type="button" onClick={onResetFilters}>查看全部作业</button> : null}</div> : null}</div>
+  return <div className="assignment-table-wrap"><table className="assignment-table"><thead><tr><th scope="col">{mode === 'plans' ? '计划' : '作业'}</th><th scope="col">课程</th><th scope="col">{mode === 'plans' ? '下次截止' : '截止时间'}</th><th scope="col">状态</th><th scope="col">{mode === 'plans' ? '完成进度' : '提交位置'}</th><th scope="col">文件</th><th aria-label="打开详情" /></tr></thead><tbody>{rows.map(row => <Fragment key={row.key}>{row.node}</Fragment>)}</tbody></table>{count < sortedItems.length ? <div className="assignment-list-more"><span>已显示 {visibleItems.length} / {sortedItems.length} 项</span><button type="button" onClick={() => setShown({ key: listKey, count: count + 100 })}>显示更多</button></div> : null}{rows.length === 0 ? <div className="empty-list"><CheckCircle2 size={26} aria-hidden="true" /><strong>{emptyFiltered ? '没有符合条件的作业' : '这里还没有作业'}</strong>{emptyFiltered ? <button className="button button-quiet" type="button" onClick={onResetFilters}>查看全部作业</button> : null}</div> : null}</div>
 }
 
 function LinkedFile({ link, file, printModules, onEdit, onRename, onRelink }: { link: FileLink; file?: FileAsset; printModules: ModuleDescriptor[]; onEdit: () => void; onRename: () => void; onRelink: () => void }) {
@@ -307,7 +307,7 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
       </div>
     </div>
     <div className="detail-body" key={item.id} data-native-scroll-under>{statusBusy ? <span className="detail-saving" role="status">保存中…</span> : null}{statusError ? <InlineError>{statusError}</InlineError> : null}
-    <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text"> · 已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}
+    <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text overdue-label">已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}
     {!service.isCloud ? <Suspense fallback={null}>
       <AssignmentWorkflowPanel key={item.id} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged} />
     </Suspense> : null}

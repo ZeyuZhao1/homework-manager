@@ -116,3 +116,5 @@
   overflow: auto;
 }
 .file-drawer-selection .selected-path { margin-block: 6px; }
+
+.file-drawer .drawer-intro { overflow-wrap: anywhere; }

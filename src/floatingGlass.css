@@ -56,3 +56,18 @@
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :is(#root, body) .glass-control, :is(#root, body) .mobile-bottom-nav { background: var(--surface); border-color: var(--muted); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+
+/* Keep creation distinct from secondary actions in the same header. */
+#root .page-header .glass-control-accent {
+  background: #155bc3;
+  color: white;
+  border-color: transparent;
+  box-shadow: 0 2px 6px #145bbf24;
+}
+#root .page-header .glass-control-accent:hover:not(:disabled) { background: #104da7; }
+#root .page-header .desktop-actions .glass-control-pill {
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 10px;
+}
+#root .page-header .desktop-actions .glass-control-pill > svg { width: 18px; height: 18px; }

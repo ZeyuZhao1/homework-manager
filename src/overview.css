@@ -97,7 +97,7 @@
 .overview-queue-item:last-child { border-bottom: 0; }
 .overview-queue-item.selected { background: var(--selected); box-shadow: inset 3px 0 var(--blue); }
 .overview-queue-main { display: grid; gap: 4px; min-width: 0; }
-.overview-queue-main strong { font-size: 16px; line-height: 1.4; font-weight: 650; overflow-wrap: anywhere; }
+.overview-queue-main strong { font-size: 16px; line-height: 1.4; font-weight: 650; overflow-wrap: anywhere; text-wrap: pretty; }
 .overview-queue-meta { overflow: hidden; color: var(--muted); font-size: 13px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 
 .overview-queue-aside {

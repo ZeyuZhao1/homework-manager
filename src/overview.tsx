@@ -11,7 +11,7 @@ import { setTodoLayout, useCalendarEnabled, useTodoLayout } from './extensions/c
 import './overview.css'
 
 const queueTabs: ReadonlyArray<{ id: ActionTab; label: string; empty: string }> = [
-  { id: 'items', label: '所有作业', empty: '暂无未提交的作业' },
+  { id: 'items', label: '全部待办', empty: '暂无未提交的作业' },
   { id: 'handling', label: '需要处理', empty: '暂无需要处理的作业' },
   { id: 'done', label: '待提交', empty: '暂无待提交的作业' },
 ]
@@ -77,7 +77,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
         </div>
         {visible.length ? <div className="overview-queue-list">{visible.slice(0, visibleCount).map(({ assignment, course, series, overdue }) =>
           <button type="button" aria-current={selectedId === assignment.id || undefined} className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={() => onOpenAssignment(assignment.id)}>
-            <span className="overview-queue-main"><strong>{assignment.title}</strong><span className="overview-queue-meta">{course}{series ? ` · ${series}` : ''}</span></span>
+            <span className="overview-queue-main"><strong>{assignment.title}</strong><span className="overview-queue-meta">{series?.startsWith(`${course} `) ? series : [course, series].filter(Boolean).join(' · ')}</span></span>
             <span className="overview-queue-aside"><span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>{formatActionDeadline(assignment.due_at, now, deadlineZone(assignment))}</span><span className={`overview-queue-status is-${assignment.status}`}>{statusLabels[assignment.status]}</span>{overdue ? <span className="overview-queue-status is-overdue">已逾期</span> : null}</span>
             <ChevronRight className="overview-queue-arrow" size={18} aria-hidden="true" />
           </button>)}</div> : <div className="overview-queue-empty"><ListTodo size={22} aria-hidden="true" /><p>{queueTabs.find(option => option.id === tab)?.empty}</p></div>}

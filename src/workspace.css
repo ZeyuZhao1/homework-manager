@@ -36,7 +36,7 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 .brand strong { font-size: 20px; font-weight: 600; }
 .main-nav button, .course-nav button { min-height: 44px; padding: 10px 12px; font-size: 14px; line-height: 20px; gap: 12px; border-radius: 10px; }
 .main-nav button.active, .course-nav button.active { font-weight: 600; }
-.course-nav button { align-items: flex-start; }
+.course-nav button { flex: none; align-items: flex-start; }
 .course-nav button > span { min-width: 0; overflow-wrap: anywhere; }
 .course-nav-icon { flex: none; margin-top: 1px; color: var(--muted); }
 .sidebar-section-title { margin-top: 24px; }
@@ -59,7 +59,18 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
   border-radius: 12px;
   background: var(--surface);
 }
-.workspace-setup p { margin: 0; line-height: 1.5; color: var(--text); }
+.workspace-setup h2 { margin: 0 0 5px; font-size: 17px; }
+.workspace-setup p { margin: 0; line-height: 1.6; color: var(--muted); font-size: 14px; }
+.workspace-setup[data-standalone] {
+  display: grid;
+  justify-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 16px;
+  padding-block: clamp(24px, 7vh, 64px);
+}
+.workspace-setup > svg { color: var(--blue); }
+.workspace-setup .button { min-height: 44px; }
 .task-workspace { min-width: 0; }
 .task-workspace-list { min-width: 0; container: task-list / inline-size; }
 .task-workspace-detail { min-width: 0; margin-top: 20px; }
@@ -68,11 +79,14 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 .task-workspace-detail .detail-columns { grid-template-columns: 1fr; }
 .task-workspace-detail .detail-column, .task-workspace-detail .detail-column:first-child, .task-workspace-detail .detail-column:last-child { border-left: 0; border-top: 1px solid var(--border); padding: 18px 0; }
 .task-workspace-detail .detail-column:first-child { border-top: 0; padding-top: 0; }
+.sync-gate .sync-gate-card { border-radius: 16px; }
+.sync-gate .sync-gate-card .button { min-height: 44px; font-size: 14px; }
+.sync-gate .sync-gate-mark { border-radius: 12px; height: 42px; }
 .workspace-section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .workspace-section-heading h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .workspace-section-heading > span { color: var(--muted); font-size: 13px; }
 .assignment-toolbar .mobile-course-filter { display: block; max-width: 42%; min-width: 0; height: 42px; border: 1px solid var(--border); border-radius: 10px; padding: 0 30px 0 12px; background-color: var(--surface); color: var(--text); font-size: 14px; text-overflow: ellipsis; }
-.assignment-toolbar .search-field { flex: 1; width: auto; height: 42px; border-radius: 10px; }
+.assignment-toolbar .search-field { min-width: 0; flex: 1; width: auto; height: 42px; border-radius: 10px; }
 .workspace-results { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; color: var(--muted); font-size: 12px; }
 .workspace-results button { border: 0; background: transparent; color: var(--blue); padding: 8px 0; font-size: 12px; }
 .assignment-table { min-width: 0; }
@@ -171,7 +185,7 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 }
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
   .app-shell[data-view] .page-header h1 { font-size: 28px; line-height: 36px; font-weight: 700; letter-spacing: -.5px; }
-  .app-shell[data-view] > .main-content { padding-top: 16px; padding-bottom: calc(96px + var(--mobile-safe-bottom)); }
+  .app-shell[data-view] > .main-content { padding-top: 16px; padding-bottom: 16px; }
   .app-shell[data-view] .page-header { min-height: 44px; margin-bottom: 6px; }
   .mobile-topbar { padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); }
   .mobile-brand strong { font-size: 18px; font-weight: 600; letter-spacing: 0; }
@@ -200,9 +214,9 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 }
 @media (pointer: coarse) and (max-width: 1024px) and (orientation: landscape) and (max-height: 600px) {
   .mobile-topbar { height: calc(44px + var(--mobile-safe-top)); min-height: calc(44px + var(--mobile-safe-top)); padding-block: 0; }
-  .app-shell[data-view] > .main-content { padding-top: 8px; padding-bottom: calc(76px + var(--mobile-safe-bottom)); }
+  .app-shell[data-view] > .main-content { padding-top: 8px; padding-bottom: 10px; }
   .app-shell[data-view] .page-header h1 { font-size: 24px; line-height: 32px; }
-  .mobile-bottom-nav { height: 54px; bottom: max(6px, var(--mobile-safe-bottom)); }
+  .mobile-bottom-nav { height: 54px; margin-block: 4px max(6px, var(--mobile-safe-bottom)); }
   .mobile-bottom-nav button { flex-direction: row; min-height: 44px; gap: 7px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
@@ -218,7 +232,6 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
   .mobile-bottom-nav { height: auto; min-height: 64px; }
   .mobile-bottom-nav button { line-height: 1.45; }
   .mobile-bottom-nav button svg { flex-shrink: 0; }
-  .app-shell[data-view] > .main-content { padding-bottom: calc(112px + var(--mobile-safe-bottom)); }
   .assignment-table-wrap .assignment-row .table-title, .assignment-table-wrap .assignment-row .table-title > span { line-height: 1.375; }
   .assignment-table-wrap .assignment-card-course, .assignment-table-wrap .assignment-card-due { line-height: 1.45; }
   .assignment-table-wrap .assignment-card-state .status { max-width: 100%; white-space: normal; line-height: 1.4; }
@@ -226,6 +239,10 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 }
 @media (pointer: coarse) and (max-width: 1024px) and (orientation: landscape) and (max-height: 600px) {
   .mobile-topbar { min-height: calc(44px + var(--mobile-safe-top)); }
+  .app-shell[data-view] .assignment-toolbar { margin-block: 4px; }
+  .app-shell[data-view] .filter-tabs { margin-top: 4px; }
+  .app-shell[data-view] .assignment-table-wrap { margin-top: 0; }
+  .app-shell[data-view] .workspace-results { min-height: 30px; }
   .mobile-bottom-nav { min-height: 54px; }
 }
 
@@ -240,9 +257,17 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 }
 @media (prefers-reduced-transparency: reduce) { :root[data-theme="dark"] .mobile-bottom-nav { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 
-/* Keep the add menu above floating navigation on short touch screens. */
+/* Keep all creation actions reachable on short touch screens. */
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
-  .mobile-more-menu { max-height: max(88px, calc(var(--app-viewport-height, 100dvh) - var(--mobile-safe-top) - var(--mobile-safe-bottom) - 170px)); overflow-y: auto; overscroll-behavior: contain; }
+  .mobile-more-menu { max-height: max(88px, calc(var(--app-viewport-height, 100dvh) - var(--mobile-safe-top) - var(--mobile-safe-bottom) - 220px)); overflow-y: auto; overscroll-behavior: contain; }
+}
+@media (pointer: coarse) and (min-width: 480px) and (max-height: 460px) and (orientation: landscape) {
+  .mobile-more-menu {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: min(400px, calc(100vw - 80px));
+    max-height: max(88px, calc(var(--app-viewport-height, 100dvh) - var(--mobile-safe-top) - var(--mobile-safe-bottom) - 180px));
+  }
 }
 .loading-screen { padding: 24px; text-align: center; }
 .loading-screen > p { max-width: min(90vw, 560px); overflow-wrap: anywhere; line-height: 1.5; }
@@ -252,13 +277,21 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); }
 }
 .task-workspace:not([data-has-detail]) .task-workspace-detail { display: none; }
 
-.app-shell:not([data-touch-layout]) .assignment-list-controls {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--bg);
+/* Expanded controls must scroll away to leave room for results. */
+@media (min-height: 720px) {
+  .app-shell:not([data-touch-layout]) .assignment-list-controls:not([data-expanded]):not(:has(.assignment-search-dates[open])) {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--bg);
+  }
 }
 .app-shell:not([data-touch-layout]) .assignment-list-controls .filter-tabs { flex-wrap: wrap; }
+
+.task-workspace-detail:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
 
 .app-shell .toast {
   border: 1px solid var(--border);

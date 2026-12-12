@@ -24,3 +24,9 @@ export function authFeedback(search: string): { message: string; failed: boolean
   if (result === 'complete') return { message: `已通过 ${provider} 登录。`, failed: false }
   return null
 }
+
+export function connectionError(error: unknown) {
+  if (error instanceof SyntaxError) return '个人云端返回了无法识别的内容，请检查服务地址和配置后重试。'
+  if (error instanceof TypeError) return '无法连接个人云端，请检查网络后重试'
+  return error instanceof Error ? error.message : '无法连接个人云端'
+}

@@ -73,3 +73,29 @@
 .recurring-detail .timeline-copy > div { min-width: 0; }
 .recurring-detail .timeline-copy em { flex: none; }
 .recurring-busy { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+
+/* In split view the timeline shares the window with the list. */
+.detail-series { container: plan / inline-size; }
+.task-workspace-detail .recurring-detail,
+.compact-assignment-inspector .recurring-detail {
+  padding: 0;
+  border: 0;
+  margin: 0;
+  background: transparent;
+}
+@container plan (max-width: 540px) {
+  .recurring-detail .timeline-item {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    gap: 8px 10px;
+    align-items: start;
+  }
+  .recurring-detail .timeline-copy { grid-column: 2 / -1; overflow-wrap: anywhere; }
+  .recurring-detail .timeline-copy strong { white-space: normal; }
+  .recurring-detail .timeline-status { grid-column: 2; align-self: center; }
+  .recurring-detail .timeline-item > .button, .recurring-detail .timeline-actions {
+    grid-column: 3;
+    justify-self: end;
+  }
+  .recurring-detail .timeline-actions { max-width: 180px; justify-content: end; }
+  .recurring-detail .recurring-next { grid-template-columns: 1.5fr 1fr; gap: 10px; }
+}
