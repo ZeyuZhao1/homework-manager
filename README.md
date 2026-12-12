@@ -8,6 +8,8 @@
 
 ## 下载与安装
 
+当前源码版本为 `0.7.6`。
+
 | 平台 | 架构与格式 | 界面 |
 | --- | --- | --- |
 | macOS | Apple Silicon（ARM64）· DMG · macOS 11+ | AppKit 原生侧栏、菜单、工具栏和搜索。macOS 26+ 使用系统 Liquid Glass |
