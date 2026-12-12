@@ -23,5 +23,8 @@ if (process.argv.includes('--github-output')) {
     const taggedSha = execFileSync('git', ['rev-parse', `refs/tags/${tag}^{commit}`], { encoding: 'utf8' }).trim()
     if (sha !== taggedSha) throw new Error('Checkout must match the immutable release tag')
   }
-  appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include: desktopTargets })}\ncommit=${sha}\n`)
+  const include = !tag && process.env.MACOS_ONLY === 'true'
+    ? desktopTargets.filter(target => target.id === 'macos-arm64')
+    : desktopTargets
+  appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\ncommit=${sha}\n`)
 }

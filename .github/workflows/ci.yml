@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos_only:
+        description: Build only macOS ARM64
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,3 +17,5 @@ permissions:
 jobs:
   desktop:
     uses: ./.github/workflows/build-desktop.yml
+    with:
+      macos_only: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_only }}

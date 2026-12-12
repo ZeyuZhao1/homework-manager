@@ -6,6 +6,9 @@ on:
       ref:
         type: string
         default: ''
+      macos_only:
+        type: boolean
+        default: false
       release_tag:
         type: string
         default: ''
@@ -33,6 +36,7 @@ jobs:
           node-version: 24
       - id: targets
         env:
+          MACOS_ONLY: ${{ inputs.macos_only }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: node scripts/desktop-targets.mjs --github-output
 
