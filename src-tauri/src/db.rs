@@ -263,7 +263,7 @@ fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String
     let courses = conn.prepare("SELECT id,semester_id,name,code,folder_path FROM courses ORDER BY name").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(Course { id:r.get(0)?, semester_id:r.get(1)?, name:r.get(2)?, code:r.get(3)?, folder_path:r.get(4)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
-    let mut assignments = conn.prepare("SELECT id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at FROM assignments ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END,due_at,title").map_err(|e| e.to_string())?
+    let mut assignments = conn.prepare("SELECT id,course_id,title,description,due_at,status,submission_label,submission_url,submission_notes,source_name,source_text,created_at,updated_at FROM assignments WHERE trashed_at IS NULL ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END,due_at,title").map_err(|e| e.to_string())?
         .query_map([], assignment_row).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let mut custom_fields: HashMap<String,HashMap<String,String>> = HashMap::new();
@@ -293,7 +293,7 @@ fn read_snapshot(state: &AppState, check_files: bool) -> Result<Snapshot, String
             Err(_) => { file.missing = true; None }
         }
     }).collect();
-    let links = conn.prepare("SELECT id,assignment_id,file_id,role,page,chapter,problem,note FROM assignment_files").map_err(|e| e.to_string())?
+    let links = conn.prepare("SELECT l.id,l.assignment_id,l.file_id,l.role,l.page,l.chapter,l.problem,l.note FROM assignment_files l JOIN assignments a ON a.id=l.assignment_id WHERE a.trashed_at IS NULL").map_err(|e| e.to_string())?
         .query_map([], |r| Ok(FileLink { id:r.get(0)?,assignment_id:r.get(1)?,file_id:r.get(2)?,role:r.get(3)?,page:r.get(4)?,chapter:r.get(5)?,problem:r.get(6)?,note:r.get(7)? })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let module_file_links = conn.prepare("SELECT id,module_id,owner_type,owner_id,owner_label,file_id,role,note FROM module_file_links ORDER BY owner_label,created_at").map_err(|e| e.to_string())?
@@ -578,6 +578,10 @@ fn save_assignment_impl(conn: &mut Connection, mut payload: Assignment, original
     payload.id = id_or_new(&payload.id);
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let current = current_assignment(&tx, &payload.id)?;
+    if current.is_some() && tx.query_row("SELECT trashed_at IS NOT NULL FROM assignments WHERE id=?1",
+        [&payload.id], |row| row.get::<_, bool>(0)).map_err(|e| e.to_string())? {
+        return Err("作业已移入回收站，请恢复后再编辑".into());
+    }
     match (original, &current) {
         (Some(base), Some(row)) => merge_assignment(base, row, &mut payload)?,
         (Some(_), None) => return Err("作业已删除，请刷新后重试".into()),
@@ -627,7 +631,7 @@ fn update_assignment_status(conn: &mut Connection, id: &str, status: &str) -> Re
 
 pub(crate) fn write_assignment_status(tx: &rusqlite::Transaction<'_>, id: &str, status: &str) -> Result<(), String> {
     if !["todo", "doing", "done", "submitted"].contains(&status) { return Err("无效的作业状态".into()); }
-    let changed = tx.execute("UPDATE assignments SET status=?2,updated_at=?3 WHERE id=?1", params![id, status, now()]).map_err(|e| e.to_string())?;
+    let changed = tx.execute("UPDATE assignments SET status=?2,updated_at=?3 WHERE id=?1 AND trashed_at IS NULL", params![id, status, now()]).map_err(|e| e.to_string())?;
     if changed == 0 { return Err("作业已不存在".into()); }
     crate::modules::assignment_saved(tx, id)
 }
@@ -678,6 +682,10 @@ fn save_assignments_batch_impl(conn: &mut Connection, payload: BatchAssignmentIn
 pub fn delete_assignment(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM assignments WHERE id=?1 AND trashed_at IS NOT NULL)",
+        [&id], |row| row.get::<_, bool>(0)).map_err(|e| e.to_string())? {
+        return Err("作业已移入回收站，请刷新后重试".into());
+    }
     crate::modules::assignment_deleted(&tx, &id)?;
     let affected = {
         let mut stmt = tx.prepare("SELECT l.id,l.file_id,f.path FROM assignment_files l JOIN file_assets f ON f.id=l.file_id WHERE l.assignment_id=?1").map_err(|e| e.to_string())?;
@@ -1106,7 +1114,7 @@ mod tests {
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='f'",[],|r|r.get::<_,String>(0)).unwrap(),crate::files::normal_path(&notes));
         restore_impl(&mut conn,backup.to_str().unwrap()).unwrap();
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='f'",[],|r|r.get::<_,String>(0)).unwrap(),reference);
-        assert_eq!(conn.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),10);
+        assert_eq!(conn.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),crate::assignment_workflow::SCHEMA_VERSION);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1172,7 +1180,7 @@ mod tests {
         assert_eq!(field,"第 3 周");
         assert_eq!(common,"textbook");
         let version: i64 = conn.query_row("PRAGMA user_version",[],|row|row.get(0)).unwrap();
-        assert_eq!(version,10);
+        assert_eq!(version,crate::assignment_workflow::SCHEMA_VERSION);
         conn.execute_batch(
             "INSERT INTO assignment_checkpoints VALUES ('a',NULL,'','','检查第 3 题','now');
             INSERT INTO assignment_activity VALUES ('receipt','a','{\"kind\":\"submission\",\"saved_at\":\"now\",\"destination\":\"\",\"file\":null,\"receipt\":\"回执\",\"confirmed\":true}');",

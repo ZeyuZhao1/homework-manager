@@ -142,6 +142,10 @@ export const assignmentImportService = {
       if (issue) throw new Error(issue)
     }
     if (isTauri()) {
+      // A settings change can land between the render, upload confirmation and dispatch.
+      if (moduleId === manifest.id && Boolean(desktopCloud) !== (readDesktopAiMode() === 'personal-cloud')) {
+        throw new Error('调用方式已切换，请核对当前模型后重新识别。')
+      }
       const requestId = moduleId === manifest.id ? crypto.randomUUID() : undefined
       const cancel = () => { if (requestId) void invoke<void>('cancel_assignment_analysis', { requestId }).catch(() => undefined) }
       if (requestId) signal?.addEventListener('abort', cancel, { once: true })

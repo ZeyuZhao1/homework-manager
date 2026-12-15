@@ -307,7 +307,7 @@ interface RenamePreview {
 | 前端服务 | Tauri 命令 | 行为 |
 | --- | --- | --- |
 | `backup(path)` | `backup_database` | 使用 SQLite backup API 导出当前数据库 |
-| `previewRestore(path)` | `preview_database_restore` | 接受 `user_version` 1–10。校验暂存库并返回预览令牌、学期统计和本机不可访问的引用数量 |
+| `previewRestore(path)` | `preview_database_restore` | 接受 `user_version` 1–11。校验暂存库并返回预览令牌、学期统计和本机不可访问的引用数量 |
 | `cancelRestore(token)` | `cancel_database_restore` | 释放该令牌关联的暂存副本 |
 | `restore(token)` | `restore_database` | 创建本机恢复点后，使用预览时校验好的副本替换数据库。令牌成功后失效，恢复时暂停同步 |
 | `compactDatabase()` | `compact_database` | 清理无引用文件记录，截断 WAL 并执行 `VACUUM` |

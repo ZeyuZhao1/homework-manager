@@ -6,7 +6,7 @@ import { setDesktopAiMode, useDesktopAiMode } from './desktopMode'
 import { ProviderEditor } from './ProviderEditor'
 import { assignmentImportService } from './service'
 import { assignmentRoutingFields, editableProviderOrder, maxRouteProviders } from './routing'
-import type { ModuleConfig, Provider, ProviderInput } from './types'
+import type { DesktopAiMode, ModuleConfig, Provider, ProviderInput } from './types'
 import { providerPresets } from '../providers'
 import manifest from '../module.json'
 
@@ -51,15 +51,18 @@ function ProviderOrder({ providers, order, onChange, disabled, max }: {
   </>
 }
 
-export function SettingsCard({ enabled, onToggle, initialConfig = null, onConfigChange }: {
+export function SettingsCard({ enabled, onToggle, currentConfig, configError, onConfigChange }: {
   enabled: boolean
   onToggle?: (enabled: boolean) => void
-  initialConfig?: ModuleConfig | null
+  currentConfig?: ModuleConfig | null
+  configError?: string
   onConfigChange?: (config: ModuleConfig) => void
 }) {
   const mode = useDesktopAiMode()
   const desktopCloud = assignmentImportService.isDesktop && mode === 'personal-cloud'
-  const [loadedConfig, setConfig] = useState<ModuleConfig | null>(initialConfig)
+  const [ownConfig, setConfig] = useState<ModuleConfig | null>(null)
+  // The import drawer owns its config even while showing the embedded settings.
+  const loadedConfig = onConfigChange ? currentConfig : ownConfig
   const config = loadedConfig && (loadedConfig.desktop_mode || 'local') === mode ? loadedConfig : null
   const [editor, setEditor] = useState<ProviderInput | null>(null)
   const [busy, setBusy] = useState(false)
@@ -73,12 +76,11 @@ export function SettingsCard({ enabled, onToggle, initialConfig = null, onConfig
     onConfigChange?.(fresh)
   }, [mode, onConfigChange])
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || onConfigChange) return
     let active = true
     void assignmentImportService.config(mode).then(fresh => {
       if (!active) return
       setConfig(fresh)
-      onConfigChange?.(fresh)
     }).catch(e => { if (active) setMessage(errorText(e)) })
     return () => { active = false }
   }, [enabled, mode, onConfigChange])
@@ -88,6 +90,17 @@ export function SettingsCard({ enabled, onToggle, initialConfig = null, onConfig
     catch (e) { setMessage(errorText(e)); return false }
     finally { setBusy(false) }
   }
+  const switchMode = (next: DesktopAiMode) => {
+    if (mode === next) return
+    try {
+      setDesktopAiMode(next)
+      setDraftOrder(null)
+      setConfig(null)
+      setMessage('')
+    } catch (error) {
+      setMessage(errorText(error))
+    }
+  }
   const remove = (id: string) => {
     if (window.confirm('确定删除此 AI 服务商及其保存的密钥吗？')) void execute(() => assignmentImportService.deleteProvider(id), '服务商已删除')
   }
@@ -96,11 +109,11 @@ export function SettingsCard({ enabled, onToggle, initialConfig = null, onConfig
     {!enabled ? <div className="module-disabled-message">模块已关闭。作业数据和模块配置仍会保留，重新开启后可继续使用。</div> : null}
     {enabled ? <>
     {assignmentImportService.isDesktop ? <div className="module-settings-section">
-      <label className="form-field">调用方式<select value={mode} disabled={busy || !!editor} onChange={event => {
-        const next = event.target.value === 'personal-cloud' ? 'personal-cloud' : 'local'
-        try { setDesktopAiMode(next); setDraftOrder(null); setConfig(null); setMessage('') }
-        catch (error) { setMessage(errorText(error)) }
-      }}><option value="local">本机直连</option><option value="personal-cloud">通过个人云调用</option></select></label>
+      <h3>调用方式</h3>
+      <div className="ai-mode-switch" role="group" aria-label="调用方式">
+        <button type="button" disabled={busy || !!editor} aria-pressed={!desktopCloud} onClick={() => switchMode('local')}>本机直连</button>
+        <button type="button" disabled={busy || !!editor} aria-pressed={desktopCloud} onClick={() => switchMode('personal-cloud')}>个人云</button>
+      </div>
       {desktopCloud ? <>
         <p className="helper-text">本次内容会经个人云发送给服务商。云端密钥与调用顺序在已授权的网页设置中管理。</p>
         <button className="button button-quiet" type="button" disabled={busy} onClick={() => void execute(async () => {}, '云端服务商状态已更新')}>刷新云端状态</button>
@@ -115,10 +128,11 @@ export function SettingsCard({ enabled, onToggle, initialConfig = null, onConfig
           })}
         </ol> : null}
         {config && !editableProviderOrder(config).length ? <p className="helper-text">云端尚未指定作业识别服务商。</p> : null}
-        {!config && !message ? <p role="status">正在读取个人云配置…</p> : null}
-      </> : <p className="helper-text">使用本机系统凭据库中的密钥直接调用服务商。</p>}
+        {!config && !message && !configError ? <p role="status">正在读取个人云配置…</p> : null}
+      </> : <p className="helper-text">使用本机保存的 API Key。首次直连请在下方编辑服务商，填写本机密钥。</p>}
     </div> : null}
     {!desktopCloud ? <>
+    {assignmentImportService.isDesktop && !config && !message && !configError ? <p role="status">正在读取本机配置…</p> : null}
     {config?.providers.length ? <div className="module-settings-section">
       <h3>作业识别调用顺序</h3>
       <p className="helper-text">{supportsFallback ? '按列表顺序尝试指定的服务商。发生故障时，本次公告和附件可能再次发送给下一家，产生额外用量。' : '当前个人云只支持首选服务商。更新个人云后可添加备用服务商。'}</p>
@@ -136,7 +150,7 @@ export function SettingsCard({ enabled, onToggle, initialConfig = null, onConfig
     {assignmentImportService.isDesktop ? <div className="module-settings-section"><h3>提示词文件</h3><p className="helper-text">每次识别读取本地文件，修改后无需重启。用户提示词须保留 {'{content}'} 占位符。</p><p className="module-settings-path" title={config?.prompt_directory}>{config?.prompt_directory || '加载中…'}</p><button className="button button-quiet" onClick={() => { void assignmentImportService.openPromptDirectory().catch(e => setMessage(errorText(e))) }}><FolderOpen size={16} />打开提示词文件夹</button></div> : <div className="module-settings-section"><h3>{assignmentImportService.isCloud ? '云端 AI 配置' : '浏览器演示'}</h3><p className="helper-text">{assignmentImportService.isCloud ? '编辑服务商可设置密钥，留空保留原值。网页使用内置提示词。' : '演示模式不会调用模型，也不接收或保存密钥。'}</p></div>}
     </> : null}
     <p className="module-settings-security"><ShieldCheck size={17} />{desktopCloud ? '个人云使用保存在云端的凭据。' : assignmentImportService.isDesktop ? 'API Key 保存在系统安全凭据存储；数据库备份不包含密钥和提示词文件。' : assignmentImportService.isCloud ? '云端密钥独立加密保存。旧密钥可升级保护后供配对设备共用。' : '演示服务商资料仅保存在当前浏览器。'}</p>
-    {message ? <p className="helper-text" role="status">{message}</p> : null}
+    {message || configError ? <p className="helper-text" role="status">{message || configError}</p> : null}
     {!desktopCloud && editor ? <ProviderEditor initial={editor} error={message} onClose={() => { setEditor(null); setMessage('') }} onSave={async value => { const okay = await execute(() => assignmentImportService.saveProvider(value), '服务商已保存'); if (okay) setEditor(null) }} /> : null}
     </> : null}
   </section>

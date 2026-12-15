@@ -225,6 +225,30 @@ test('desktop AI reads personal cloud only after mode selection and forwards no 
   assert.equal(calls.length, 3)
 })
 
+test('returning to local mode rejects stale cloud dispatch and uses the local module', async t => {
+  const original = { ...runtime }
+  t.after(() => { delete runtime.mode; Object.assign(runtime, original) })
+  runtime.desktop = true
+  runtime.mode = 'personal-cloud'
+  const calls = []
+  runtime.invoke = async command => {
+    calls.push(command)
+    return { providers: [], assignment_provider_id: '' }
+  }
+  runtime.service = { invokeModule: async (id, action) => {
+    assert.equal(id, manifest.id)
+    calls.push(action)
+    return { assignments: [] }
+  } }
+  await assignmentImportService.config()
+  runtime.mode = 'local'
+  await assert.rejects(assignmentImportService.analyze('notice', [], manifest.id, undefined,
+    [metadata.id], false, { confirmUpload: false }), /调用方式已切换/)
+  assert.equal((await assignmentImportService.config()).desktop_mode, 'local')
+  await assignmentImportService.analyze('notice', [], manifest.id, undefined, [metadata.id])
+  assert.deepEqual(calls, ['get_cloud_ai_config', 'get_config', 'assignment.extract'])
+})
+
 test('upgrading a cloud credential submits only the bound provider target', async t => {
   const original = { ...runtime }
   t.after(() => Object.assign(runtime, original))

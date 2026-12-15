@@ -277,14 +277,29 @@ fn write_fallback(conn: &rusqlite::Connection, fallback: &[String]) -> Result<()
 }
 
 #[tauri::command]
-pub fn get_config(state: State<'_, AppState>) -> Result<ModuleConfig, String> {
+pub async fn get_config(state: State<'_, AppState>) -> Result<ModuleConfig, String> {
+    let mut config = local_config(&state)?;
+    // A system keychain prompt can take seconds. Keep the UI and database available.
+    tauri::async_runtime::spawn_blocking(move || {
+        for provider in &mut config.providers {
+            let target = ProviderConfig {
+                id: provider.id.clone(),
+                kind: provider.kind.clone(),
+                base_url: provider.base_url.clone(),
+                model: provider.model.clone(),
+            };
+            provider.has_key = provider_key(&target).is_ok();
+        }
+        config
+    }).await.map_err(|_| "读取本机服务商凭据失败".to_owned())
+}
+
+fn local_config(state: &AppState) -> Result<ModuleConfig, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let providers = conn.prepare("SELECT id,name,kind,base_url,model FROM assignment_import_providers ORDER BY name").map_err(|e| e.to_string())?
-        .query_map([], |r| {
-            let provider = ProviderConfig { id:r.get(0)?,kind:r.get(2)?,base_url:r.get(3)?,model:r.get(4)? };
-            let has_key = provider_key(&provider).is_ok();
-            Ok(Provider { has_key, id:provider.id, name:r.get(1)?,kind:provider.kind,base_url:provider.base_url,model:provider.model })
-        }).map_err(|e| e.to_string())?
+        .query_map([], |r| Ok(Provider {
+            id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, base_url: r.get(3)?, model: r.get(4)?, has_key: false,
+        })).map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
     let primary = routing_setting(&conn, PRIMARY_ROUTE_KEY)?;
     let fallback_ids = ordered_route(&primary, fallback_ids(&conn)?).into_iter()
@@ -295,7 +310,7 @@ pub fn get_config(state: State<'_, AppState>) -> Result<ModuleConfig, String> {
         assignment_provider_id: primary,
         assignment_fallback_provider_ids: fallback_ids,
         material_provider_id: routing_setting(&conn, "material_provider_id")?,
-        prompt_directory: state_prompt_dir(&state)?.to_string_lossy().to_string()
+        prompt_directory: state_prompt_dir(state)?.to_string_lossy().to_string()
     })
 }
 

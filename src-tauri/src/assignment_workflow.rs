@@ -11,8 +11,24 @@ use tauri::State;
 
 use crate::db::{now, AppState};
 
-pub(crate) const SCHEMA_VERSION: i64 = 10;
+pub(crate) const SCHEMA_VERSION: i64 = 11;
 const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
+
+// Sync triggers reference this column before the final schema version is recorded.
+pub(crate) fn ensure_trash_column(conn: &Connection) -> Result<(), String> {
+    let has_trash_column: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assignments') WHERE name='trashed_at')",
+        [], |row| row.get(0),
+    ).map_err(db_error)?;
+    if !has_trash_column {
+        conn.execute_batch("ALTER TABLE assignments ADD COLUMN trashed_at TEXT;").map_err(db_error)?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS assignments_in_trash ON assignments(trashed_at DESC,id)
+         WHERE trashed_at IS NOT NULL;"
+    ).map_err(db_error)?;
+    Ok(())
+}
 
 pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(db_error)?;
@@ -31,6 +47,7 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
     tx.prepare("SELECT assignment_id,link_id,file_name,page,note,saved_at FROM assignment_checkpoints LIMIT 0").map_err(db_error)?;
     tx.prepare("SELECT id,assignment_id,record FROM assignment_activity LIMIT 0")
         .map_err(db_error)?;
+    ensure_trash_column(&tx)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(db_error)?;
     tx.commit().map_err(db_error)

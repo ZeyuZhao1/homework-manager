@@ -64,20 +64,21 @@ export function AiDrawer({ courses, onClose, onSaved }: { courses: Course[]; onC
   const mode = useDesktopAiMode()
   const [loadedConfig, setConfig] = useState<ModuleConfig | null>(null)
   const config = loadedConfig && (loadedConfig.desktop_mode || 'local') === mode ? loadedConfig : null
-  const [configError, setConfigError] = useState('')
+  const [configFailure, setConfigFailure] = useState<{ mode: typeof mode; message: string } | null>(null)
+  const configError = configFailure?.mode === mode ? configFailure.message : ''
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; analyzeController.current?.abort() } }, [])
   useEffect(() => { void service.listModules().then(items => { const enabled = items.filter(module => module.enabled && module.capabilities.includes('assignment.extract')); if (enabled.length) { setModules(enabled); setModuleId(current => enabled.some(module => module.id === current) ? current : enabled[0].id) } }).catch(() => {}) }, [])
-  const updateConfig = useCallback((fresh: ModuleConfig) => { setConfig(fresh); setConfigError('') }, [])
+  const updateConfig = useCallback((fresh: ModuleConfig) => { setConfig(fresh); setConfigFailure(null) }, [])
   const isBuiltin = moduleId === manifest.id
   const desktopCloud = isBuiltin && assignmentImportService.isDesktop && mode === 'personal-cloud'
   const live = assignmentImportService.isDesktop || assignmentImportService.isCloud
   useEffect(() => {
-    if (!isBuiltin || !live || settingsOpen) return
+    if (!isBuiltin || !live) return
     let active = true
-    void assignmentImportService.config(mode).then(fresh => { if (active) updateConfig(fresh) }).catch(reason => { if (active) setConfigError(errorText(reason)) })
+    void assignmentImportService.config(mode).then(fresh => { if (active) updateConfig(fresh) }).catch(reason => { if (active) setConfigFailure({ mode, message: errorText(reason) }) })
     return () => { active = false }
-  }, [isBuiltin, live, mode, settingsOpen, updateConfig])
+  }, [isBuiltin, live, mode, updateConfig])
 
   const configuredIds = isBuiltin && live && config ? configuredProviderIds(config) : []
   const configured = config?.providers
@@ -176,7 +177,8 @@ export function AiDrawer({ courses, onClose, onSaved }: { courses: Course[]; onC
   }
   const incomplete = drafts.some(draft => !draft.title.trim() || !courses.some(course => course.id === draft.course_id))
   const reviewLocked = busy || retrySameBatch || saved
-  const modelLabel = desktopCloud ? `个人云 · ${primary ? `${primary.name} · ${primary.model}` : 'AI 作业导入'}` : primary ? `${primary.name} · ${primary.model}` : '内置 AI 作业导入'
+  const modeLabel = desktopCloud ? '个人云 · ' : assignmentImportService.isDesktop ? '本机直连 · ' : ''
+  const modelLabel = modeLabel + (primary ? `${primary.name} · ${primary.model}` : 'AI 作业导入')
   const title = settingsOpen ? '作业识别模型设置' : '导入作业'
   return <><div className="drawer-scrim" onClick={close} /><aside ref={dialogRef} tabIndex={-1} className="ai-drawer import-flow" role="dialog" aria-modal="true" aria-label={title}>
     <header className="drawer-header"><h2 ref={headerRef} tabIndex={-1}>{settingsOpen ? <Settings2 size={20} /> : <Sparkles size={20} />}{title}</h2><button className="icon-button glass-control" disabled={busy && step === 'review'} onClick={close} aria-label={settingsOpen ? '关闭设置' : '关闭'}>{settingsOpen ? <ArrowLeft size={19} /> : <X size={19} />}</button></header>
@@ -218,14 +220,14 @@ export function AiDrawer({ courses, onClose, onSaved }: { courses: Course[]; onC
         {!drafts.length ? <p className="helper-text">已移除全部结果，返回来源可重新识别。</p> : incomplete ? <p className="import-required">请展开标记的作业，填写标题并选择课程后创建。</p> : null}
       </section>}
     </div>
-    {settingsOpen ? <div className="drawer-scroll import-scroll"><SettingsCard enabled initialConfig={config} onConfigChange={updateConfig} /></div> : null}
+    {settingsOpen ? <div className="drawer-scroll import-scroll"><SettingsCard enabled currentConfig={config} configError={configError} onConfigChange={updateConfig} /></div> : null}
     <footer className="drawer-footer import-footer">
       {!settingsOpen && step === 'source' ? <div className="import-readiness">
         <div id={readinessId} aria-live="polite">
           <strong>{!isBuiltin ? modules.find(module => module.id === moduleId)?.name : !live ? '浏览器演示 · 模拟识别' : modelLabel}</strong>
           {isBuiltin && live ? <span>{setupIssue || (route && route.candidates.length > 1 ? `故障时可能再次发送给 ${route.candidates.slice(1).map(provider => provider.name).join('、')}` : primary ? `已配置密钥 · ${attachmentSummary(primary)}` : null)}</span> : null}
         </div>
-        {isBuiltin ? <button ref={settingsButtonRef} className="button button-quiet" disabled={busy} onClick={() => { focusSettingsButton.current = true; setSettingsOpen(true) }}><Settings2 size={16} />模型设置</button> : null}
+        {isBuiltin ? <button ref={settingsButtonRef} className="button button-quiet" disabled={busy} onClick={() => { focusSettingsButton.current = true; setError(''); setSettingsOpen(true) }}><Settings2 size={16} />模型设置</button> : null}
       </div> : null}
       {!settingsOpen ? <div id={feedbackId} className="import-feedback">
         {busy ? <span className="import-busy" role="status">{step === 'source' ? (route && route.candidates.length > 1 ? '正在按调用顺序识别。已发出的请求可能继续由服务商处理。' : '正在识别，已发出的请求可能继续由服务商处理。') : saved ? '正在刷新作业列表…' : '正在创建作业，请等待完成。'}</span> : null}

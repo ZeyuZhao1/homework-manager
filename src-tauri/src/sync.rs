@@ -206,6 +206,7 @@ const SPECS: &[Spec] = &[
             "source_text",
             "created_at",
             "updated_at",
+            "trashed_at",
         ],
         filter: "1",
     },
@@ -408,7 +409,7 @@ fn object(spec: &Spec, prefix: &str) -> String {
     let mut fields = spec
         .columns
         .iter()
-        .filter(|c| !(spec.kind == "file" && **c == "cloud_version"))
+        .filter(|c| !matches!((spec.kind, **c), ("file", "cloud_version") | ("assignment", "trashed_at")))
         .map(|c| {
             if spec.kind == "module_state" && *c == "enabled" {
                 format!("'{c}',json(CASE WHEN {prefix}.{c} THEN 'true' ELSE 'false' END)")
@@ -420,7 +421,14 @@ fn object(spec: &Spec, prefix: &str) -> String {
     if spec.kind == "assignment" {
         fields.push(format!("'custom_fields',json(COALESCE((SELECT json_group_object(field_key,field_value) FROM assignment_custom_fields WHERE assignment_id={prefix}.id),'{{}}'))"));
     }
-    format!("json_object({})", fields.join(","))
+    let data = format!("json_object({})", fields.join(","));
+    if spec.kind == "assignment" {
+        // A baseline missing trash state must not restore an assignment on another device.
+        // Explicit restores are captured by the separate per-field UPDATE trigger.
+        format!("CASE WHEN {prefix}.trashed_at IS NULL THEN {data} ELSE json_set({data},'$.trashed_at',{prefix}.trashed_at) END")
+    } else {
+        data
+    }
 }
 fn queue_sql(kind: &str, key: &str, data: &str) -> String {
     format!("INSERT INTO sync_outbox(entity_type,entity_id,data) VALUES('{kind}',{key},{data});")
@@ -475,6 +483,9 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         if needs_archive_column {
             conn.execute_batch("ALTER TABLE semesters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));").map_err(sql_error)?;
         }
+        if exists(conn, "assignments")? {
+            crate::assignment_workflow::ensure_trash_column(conn)?;
+        }
         let has_baseline: bool = {
             let mut stmt = conn
                 .prepare("PRAGMA table_info(sync_runtime)")
@@ -519,6 +530,9 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
     }
 }
 fn install_triggers(conn: &Connection) -> Result<(), String> {
+    // Some schema 11 builds paired course_path with a Drive extension. This
+    // client installs its own course_path trigger and must not enqueue both.
+    conn.execute_batch("DROP TRIGGER IF EXISTS sync_file_update_location").map_err(sql_error)?;
     for spec in SPECS {
         if !exists(conn, spec.table)? {
             continue;
@@ -1331,6 +1345,14 @@ fn apply_entity(
             continue;
         }
         if let Some(v) = payload.get(*col) {
+            if kind == "assignment" && *col == "trashed_at" && !v.is_null()
+                && !v.as_str().is_some_and(|stamp| {
+                    chrono::DateTime::parse_from_rfc3339(stamp).is_ok_and(|date|
+                        date.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true) == stamp)
+                })
+            {
+                return Err("回收站时间无效".into());
+            }
             fields.push((col, v.clone()));
         }
     }
@@ -1350,7 +1372,7 @@ fn apply_entity(
             if !fields.iter().any(|(k, _)| k == col) {
                 let v = match *col {
                     "max_occurrences" | "end_at" | "scheduled_at" | "due_at" | "assignment_id"
-                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" | "course_path" => Value::Null,
+                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" | "course_path" | "trashed_at" => Value::Null,
                     "sequence_no" | "overridden" | "drive_unavailable" | "archived" => json!(0),
                     "enabled" => json!(true),
                     "status" => json!(if kind == "assignment" {
@@ -1557,6 +1579,7 @@ struct SyncCapabilities {
     course_paths: bool,
     ai_routing: bool,
     semester_archive: bool,
+    assignment_trash: bool,
 }
 
 impl SyncCapabilities {
@@ -1571,6 +1594,7 @@ impl SyncCapabilities {
             course_paths: supported("/capabilities/course_paths"),
             ai_routing: supported("/capabilities/ai_provider_fallback"),
             semester_archive: supported("/capabilities/semester_archive"),
+            assignment_trash: supported("/capabilities/assignment_trash"),
         })
     }
 }
@@ -1616,16 +1640,14 @@ async fn sync_capabilities(
 }
 
 fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
-    if course_paths {
-        return;
-    }
     for operation in operations {
         operation.changes.retain_mut(|change| {
             if change.entity_type == "file" {
                 if let Some(fields) = change.data.as_mut().and_then(Value::as_object_mut) {
-                    if fields.remove("course_path").is_some() && fields.is_empty() {
-                        return false;
-                    }
+                    // Keep extension metadata in SQLite, outside this client's wire format.
+                    fields.remove("drive_path");
+                    if !course_paths { fields.remove("course_path"); }
+                    return !fields.is_empty();
                 }
             }
             true
@@ -1635,12 +1657,12 @@ fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
     }
 }
 
-fn prepare_semester_archive_operations(operations: &mut [Operation]) {
+fn prepare_optional_field_operations(operations: &mut [Operation], entity: &str, field: &str) {
     for operation in operations {
         operation.changes.retain_mut(|change| {
-            if change.entity_type == "semester" {
+            if change.entity_type == entity {
                 if let Some(fields) = change.data.as_mut().and_then(Value::as_object_mut) {
-                    fields.remove("archived");
+                    fields.remove(field);
                     return !fields.is_empty();
                 }
             }
@@ -1657,6 +1679,17 @@ fn queue_deferred_semester_archives(conn: &Connection) -> Result<(), String> {
          WHERE b.data IS NOT NULL AND s.archived <> coalesce(json_extract(b.data,'$.archived'),0)
            AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_type='semester' AND o.entity_id=s.id
              AND (o.data IS NULL OR json_type(o.data,'$.archived') IS NOT NULL));",
+    ).map_err(sql_error)
+}
+
+fn queue_deferred_assignment_trash(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "INSERT INTO sync_outbox(entity_type,entity_id,data)
+         SELECT 'assignment',a.id,json_object('trashed_at',a.trashed_at)
+         FROM assignments a JOIN sync_shadow s ON s.entity_type='assignment' AND s.entity_id=a.id
+         WHERE s.data IS NOT NULL AND a.trashed_at IS NOT json_extract(s.data,'$.trashed_at')
+           AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.entity_type='assignment' AND o.entity_id=a.id
+             AND (o.data IS NULL OR json_type(o.data,'$.trashed_at') IS NOT NULL));",
     ).map_err(sql_error)
 }
 
@@ -1872,6 +1905,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
         course_paths,
         ai_routing,
         semester_archive,
+        assignment_trash,
     } = sync_capabilities(
         &SYNC_CAPABILITIES,
         config,
@@ -1888,6 +1922,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
             if course_paths && round == 0 {
                 queue_deferred_course_paths(&tx)?;
             }
+            if assignment_trash && round == 0 { queue_deferred_assignment_trash(&tx)?; }
             if semester_archive && round == 0 { queue_deferred_semester_archives(&tx)?; }
             let (cursor, phase) = tx
                 .query_row(
@@ -1898,7 +1933,8 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
                 .map_err(sql_error)?;
             let mut operations = pending_for_wire(&tx, 100, ai_routing)?;
             prepare_wire_operations(&mut operations, course_paths);
-            if !semester_archive { prepare_semester_archive_operations(&mut operations); }
+            if !semester_archive { prepare_optional_field_operations(&mut operations, "semester", "archived"); }
+            if !assignment_trash { prepare_optional_field_operations(&mut operations, "assignment", "trashed_at"); }
             let mut blocked = None;
             let mut ready = 0;
             for operation in &mut operations {
@@ -2336,6 +2372,7 @@ mod tests {
                 course_paths: true,
                 ai_routing: true,
                 semester_archive: true,
+                assignment_trash: false,
             };
             assert_eq!(sync_capabilities(&cache, &config, health()).await, expected);
             assert_eq!(
@@ -2682,6 +2719,30 @@ mod tests {
             entity_type: "ai_setting".into(), entity_id: setting.into(), data: Some(json!({"value":order})), seq: 1,
         }], vec![upgraded[0].operation_id.clone()])).unwrap();
         assert!(pending(&conn, 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn schema_eleven_preserves_trash_and_avoids_duplicate_location_patches() {
+        let mut conn = database();
+        conn.execute_batch("PRAGMA user_version=11;
+            ALTER TABLE sync_files ADD COLUMN drive_path TEXT;
+            CREATE TRIGGER sync_file_update_location AFTER UPDATE OF course_path ON sync_files
+            BEGIN INSERT INTO sync_outbox(entity_type,entity_id,data) VALUES('file',NEW.id,'{}'); END;").unwrap();
+        migrate(&conn).unwrap();
+        enable(&conn);
+        let stamp = "2026-12-15T01:02:03.000Z";
+        replay(&mut conn, &response(vec![Entity {
+            entity_type: "assignment".into(), entity_id: "a".into(), seq: 1,
+            data: Some(json!({"title":"Original","course_id":"c","trashed_at":stamp})),
+        }], vec![])).unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(conn.query_row("SELECT trashed_at FROM assignments WHERE id='a'", [], |r| r.get::<_, String>(0)).unwrap(), stamp);
+        conn.execute("INSERT INTO file_assets VALUES('f','course://c/old.pdf')", []).unwrap();
+        conn.execute("DELETE FROM sync_outbox", []).unwrap();
+        conn.execute("UPDATE sync_files SET course_path='course://c/new.pdf' WHERE id='f'", []).unwrap();
+        let changes = pending(&conn, 10).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].changes[0].data, Some(json!({"course_path":"course://c/new.pdf"})));
     }
 
     #[test]

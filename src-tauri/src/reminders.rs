@@ -152,7 +152,7 @@ fn pending_records(
         JOIN courses c ON c.id=a.course_id JOIN semesters s ON s.id=c.semester_id
         LEFT JOIN assignment_custom_fields z ON z.assignment_id=a.id AND z.field_key=?2
         LEFT JOIN assignment_custom_fields p ON p.assignment_id=a.id AND p.field_key=?1
-        WHERE s.archived=0 AND a.status <> 'submitted' AND (a.due_at IS NOT NULL OR p.field_value IS NOT NULL)",
+        WHERE s.archived=0 AND a.trashed_at IS NULL AND a.status <> 'submitted' AND (a.due_at IS NOT NULL OR p.field_value IS NOT NULL)",
         )
         .map_err(|_| "无法读取作业提醒时间")?;
     let records = query

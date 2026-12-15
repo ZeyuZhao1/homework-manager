@@ -56,7 +56,7 @@ Rate-limit unauthenticated pairing/bootstrap/recovery endpoints. Never return se
 Payloads mirror database rows except where explicitly narrowed. Each entity has the stable source ID; `id` itself is carried as `entity_id`.
 
 - semester: `name`; course: `semester_id,name,code`.
-- assignment: its current domain fields and `custom_fields`; no local path fields.
+- Assignment records contain domain fields and `custom_fields`. Desktop clients send `trashed_at` only to servers advertising `assignment_trash`. An explicit null restores an item. Baselines omit null trash timestamps to protect remote deletions.
 - file: `name,mime,size,cloud_version` (optional), nullable `course_path`. The latter is a validated `course://<course_id>/<relative_path>` reference; it carries only a course ID and paths inside that course. Absolute local `path` and course roots are never transmitted. Desktop resolves the reference against its own course directory; a device without that directory reports the asset as missing.
 - link: `assignment_id,file_id,role,page,chapter,problem,note`.
 - common_file: `course_id,file_id,kind,label`, ID `course_id:file_id`. Reuse of this composite ID after a tombstone requires a complete insert and either a request cursor at or beyond the deletion sequence or a deletion in the same atomic batch. Partial patches and stale inserts cannot restore it.
