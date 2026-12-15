@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { Bookmark, FileCheck, History } from 'lucide-react'
+import { Bookmark, History } from 'lucide-react'
 import { service } from './service'
 import { attachmentName, canOpenAttachment } from './filePresentation'
 import { DateInput } from './DateTimeField'
@@ -7,13 +7,12 @@ import { deadlineLabel, deadlineTime } from './deadline'
 import { getPlannedStart } from './reminders'
 import { errorText, fullDate, InlineError, Modal, urlIsSafe } from './ui'
 import { requirements, requirementFields } from './assignmentWorkflow'
-import type { Activity, CheckedFile, Checkpoint, CheckpointInput, Requirements, Workflow } from './assignmentWorkflow'
+import type { Activity, CheckedFile, Checkpoint, CheckpointInput, Requirements, Workflow, WorkflowAction } from './assignmentWorkflow'
 import type { Assignment, FileAsset, FileLink } from './types'
 import './assignmentWorkflow.css'
 
 const PdfPreview = lazy(() => import('./WorkflowPdfPreview'))
 type Attachment = { link: FileLink; file: FileAsset }
-type View = 'checkpoint' | 'submission' | 'revision' | 'resume'
 
 function Changes({ before, after }: { before: Requirements; after: Requirements }) {
   const changed = requirementFields.filter(([field]) => before[field] !== after[field])
@@ -205,8 +204,11 @@ function RevisionEditor({ item, onClose, onDone }: EditorProps) {
   </Modal>
 }
 
-export default function AssignmentWorkflowPanel({ item, links, files, onAssignmentChanged }: { item: Assignment; links: FileLink[]; files: FileAsset[]; onAssignmentChanged: () => Promise<void> }) {
-  const [view, setView] = useState<View | null>(null)
+export default function AssignmentWorkflowPanel({ item, links, files, action, onCloseAction, onAssignmentChanged }: {
+  item: Assignment; links: FileLink[]; files: FileAsset[]; action: WorkflowAction | null
+  onCloseAction: () => void; onAssignmentChanged: () => Promise<void>
+}) {
+  const [resumeOpen, setResumeOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [state, setState] = useState<{ workflow?: Workflow; error?: string }>({})
   const [retry, setRetry] = useState(0)
@@ -227,29 +229,27 @@ export default function AssignmentWorkflowPanel({ item, links, files, onAssignme
   }, [files, links])
   const { workflow, error } = state
   const checkpoint = workflow?.checkpoint
-  const close = () => setView(null)
   const finish = async (changesAssignment: boolean) => {
-    close()
+    onCloseAction()
     setRetry(value => value + 1)
     if (changesAssignment) await onAssignmentChanged()
   }
-  const editor = { item, onClose: close, onDone: () => finish(view !== 'checkpoint') }
-  return <section className="detail-notes workflow-panel">
-    <h3>交付与续做</h3>
-    {error ? <div role="alert"><InlineError>{error}</InlineError><button className="text-link" onClick={() => setRetry(value => value + 1)}>重新读取</button></div> : null}
-    {checkpoint ? <p className="workflow-text">{checkpoint.note}</p> : null}
-    <div className="workflow-actions">
-      <button className="button button-quiet" disabled={!workflow} onClick={() => setView('submission')}><FileCheck size={16} />提交检查与回执</button>
-      <button className="button button-quiet" disabled={!workflow} onClick={() => setView('revision')}><History size={16} />添加公告修订</button>
-      {checkpoint ? <button className="button button-quiet" onClick={() => setView('resume')}>继续上次的位置</button> : null}
-      <button className="button button-quiet" disabled={!workflow} onClick={() => setView('checkpoint')}><Bookmark size={16} />{checkpoint ? '编辑续做位置' : '保存续做位置'}</button>
-    </div>
-    {workflow?.activity.length ? <details className="workflow-history" onToggle={event => setHistoryOpen(event.currentTarget.open)}><summary>交付与公告历史 · {workflow.activity.length} 条</summary>
+  const editor = { item, onClose: onCloseAction, onDone: () => finish(action !== 'checkpoint') }
+  return <>
+    {checkpoint ? <div className="detail-notes workflow-resume">
+      <button type="button" className="text-link" onClick={() => setResumeOpen(true)}><Bookmark size={16} aria-hidden="true" />继续上次的位置</button>
+    </div> : null}
+    {workflow?.activity.length ? <details className="assignment-file-history workflow-history" onToggle={event => setHistoryOpen(event.currentTarget.open)}>
+      <summary><History size={16} aria-hidden="true" /><span>交付与公告历史</span><em>{workflow.activity.length} 条</em></summary>
       {historyOpen ? workflow.activity.map((entry, index) => <HistoryRecord key={`${entry.saved_at}-${index}`} entry={entry} />) : null}
     </details> : null}
-    {view === 'checkpoint' ? <CheckpointEditor {...editor} checkpoint={checkpoint || null} attachments={attachments} /> : null}
-    {view === 'resume' && checkpoint ? <ResumeDialog checkpoint={checkpoint} attachment={attachments.find(row => row.link.id === checkpoint.link_id)} onClose={close} /> : null}
-    {view === 'submission' ? <SubmissionEditor {...editor} attachments={attachments.filter(({ file }) => !file.missing && !file.drive_id && !file.path.startsWith('cloud:'))} /> : null}
-    {view === 'revision' ? <RevisionEditor {...editor} /> : null}
-  </section>
+    {action && !workflow ? <Modal title="作业记录" onClose={onCloseAction}>
+      {error ? <><InlineError>{error}</InlineError><button type="button" className="text-link" onClick={() => { setState({}); setRetry(value => value + 1) }}>重新读取</button></>
+        : <p role="status">正在读取作业记录…</p>}
+    </Modal> : null}
+    {workflow && action === 'checkpoint' ? <CheckpointEditor {...editor} checkpoint={workflow.checkpoint} attachments={attachments} /> : null}
+    {resumeOpen && checkpoint ? <ResumeDialog checkpoint={checkpoint} attachment={attachments.find(row => row.link.id === checkpoint.link_id)} onClose={() => setResumeOpen(false)} /> : null}
+    {workflow && action === 'submission' ? <SubmissionEditor {...editor} attachments={attachments.filter(({ file }) => !file.missing && !file.drive_id && !file.path.startsWith('cloud:'))} /> : null}
+    {workflow && action === 'revision' ? <RevisionEditor {...editor} /> : null}
+  </>
 }

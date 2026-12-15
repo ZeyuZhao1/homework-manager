@@ -157,13 +157,16 @@
   .overview-meta { gap: 0 4px; margin-bottom: 8px; }
   .overview-summary { gap: 0 3px; }
   .overview-all button { padding-inline: 4px; gap: 2px; }
-  .overview-selectors { gap: 8px; }
-  .overview-tabs { flex-basis: 100%; }
-  .overview-layout { margin-inline-start: 0; }
   .overview-queue { margin-top: 18px; }
 }
 
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
   .overview-content { margin-top: 0; }
+  .overview-selectors { gap: 8px; }
+  .overview-tabs { flex: 3 1 0; }
+  .overview-layout { flex: 2 1 0; }
   .overview-selectors button, .overview-all button, .overview-summary .text-link { min-height: 44px; }
+  @container overview (max-width: 310px) {
+    .overview-tabs, .overview-layout { flex-basis: 100%; }
+  }
 }

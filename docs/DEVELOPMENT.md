@@ -44,6 +44,8 @@ macOS 本地构建需 macOS 26 或更新 SDK（相应 Xcode 或 Command Line Too
 
 Rust 依赖会在第一次 `cargo test` 或 Tauri 构建时由 Cargo 下载。`rusqlite` 使用 bundled SQLite，不要求系统预装 SQLite 开发库。
 
+macOS 主窗口支持关闭后重建。Tauri 2.13 与 Wry 0.58.2 包含主窗口释放所需的原生引用计数修复。测试关窗生命周期时，应通过程序坞或菜单多次重开，并检查关窗后的 WebKit 进程、草稿和完全退出。
+
 ## 3. 运行模式
 
 ### 3.1 桌面开发模式

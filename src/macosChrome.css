@@ -9,8 +9,10 @@
   --muted: #62636b;
   --border: #dedee4;
   --hover: #f1f3f7;
-  --selected: #e9f1fc;
-  --inspector: #f9f9fb;
+  --selected: #e5effe;
+  --inspector: #fafafd;
+  --blue: #185dbb;
+  --blue-soft: #e7effc;
   --field-border: #d2d2d9;
   --workspace-radius: 14px;
 }
@@ -27,6 +29,13 @@
   --selected: #29394d;
   --inspector: #222225;
   --field-border: #48484e;
+  --blue: #91bdff;
+  --blue-soft: #2a3a53;
+}
+
+@media (prefers-contrast: more) {
+  :root[data-macos-desktop] { --muted: #45464c; --border: #a2a2a9; --field-border: #92929b; }
+  :root[data-macos-desktop][data-theme="dark"] { --muted: #c9c9d0; --border: #64646d; --field-border: #74747d; }
 }
 
 :root[data-macos-desktop] .main-content {
@@ -117,6 +126,32 @@
 .app-shell[data-native-workspace] .page-header { flex: none; margin-bottom: 10px; }
 .app-shell[data-native-chrome][data-view="overview"] .page-header h1,
 .app-shell[data-native-workspace] .page-header h1 { font-size: 26px; line-height: 32px; margin-bottom: 0; }
+.app-shell[data-native-workspace] .page-header p { display: block; }
+.app-shell[data-native-workspace] .compact-workspace-header {
+  flex: none;
+  margin-block: 0 10px;
+}
+.app-shell[data-native-workspace] .workspace-return {
+  min-height: 34px;
+  padding: 0 14px;
+  gap: 5px;
+  font-size: 13px;
+}
+.app-shell[data-native-workspace] .workspace-results { justify-content: flex-start; }
+.app-shell[data-native-workspace] .workspace-results .search-query-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(45%, 220px);
+  min-width: 0;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.search-query-chip svg { flex: none; }
+.search-query-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell[data-native-workspace] .reset-assignment-filters { margin-inline-start: auto; white-space: nowrap; }
 .app-shell[data-native-chrome][data-view="overview"] .task-workspace,
 .app-shell[data-native-workspace] .task-workspace {
   display: grid;
@@ -173,6 +208,7 @@
 .app-shell[data-native-workspace] .assignment-table th,
 .app-shell[data-native-workspace] .assignment-table td { padding-inline: 10px; }
 .app-shell[data-native-workspace] [data-has-detail] .assignment-table th:first-child { width: 43%; }
+.app-shell[data-native-workspace] [data-has-detail] .assignment-table[data-single-course] th:first-child { width: 61%; }
 .app-shell[data-native-workspace] [data-has-detail] .assignment-table th:nth-child(2) { width: 18%; }
 .app-shell[data-native-workspace] [data-has-detail] .assignment-table th:nth-child(3) { width: 22%; }
 .app-shell[data-native-workspace] [data-has-detail] .assignment-table th:nth-child(4) { width: 17%; }
@@ -192,8 +228,14 @@
 }
 .app-shell[data-native-workspace] .task-workspace-detail:focus { outline: none; }
 .app-shell[data-native-workspace] [data-native-compact-detail] > .task-workspace-detail {
-  padding-inline: clamp(16px, 3vw, 26px);
+  width: min(100%, 680px);
+  margin-inline: auto;
+  padding: 2px 0 0;
+  border: 0;
+  background: transparent;
 }
+.app-shell[data-native-workspace] [data-native-compact-detail] .detail-close { display: none; }
+.app-shell[data-native-workspace] [data-native-compact-detail] .detail-title h2 { font-size: 24px; line-height: 30px; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-panel {
   display: flex;
   flex: 1;
@@ -253,6 +295,8 @@
   scrollbar-gutter: stable;
 }
 .app-shell[data-native-workspace] .detail-column > :is(.add-inline, .detail-add-actions) { display: none; }
+.app-shell[data-native-workspace] .detail-attachments [data-empty-attachment] { display: none; }
+.app-shell[data-native-workspace] .detail-attachments [data-empty-attachment] + .detail-column { border-top: 0; padding-top: 0; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-columns { grid-template-columns: 1fr; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-column { border-left: 0; border-top: 1px solid var(--border); padding: 18px 0; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-column:first-child { border-top: 0; padding-top: 0; }
@@ -338,13 +382,24 @@
 }
 .app-shell[data-native-chrome] .connection-switcher {
   position: absolute;
-  inset: 0 0 auto;
+  inset: 0 auto auto 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(100%, 300px);
+  gap: 0;
   z-index: 1;
-  pointer-events: none;
-  background: transparent;
   margin: 0;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-2);
 }
-.app-shell[data-native-chrome] .connection-switcher button { pointer-events: auto; }
+.app-shell[data-native-chrome] .connection-switcher button {
+  height: 30px;
+  padding-inline: 4px;
+  border: 0;
+  background: transparent;
+}
+.app-shell[data-native-chrome] .connection-switcher button[aria-pressed="true"] { background: var(--surface); }
 @media (max-width: 780px) {
   .app-shell[data-native-chrome][data-view="settings"] .workspace-settings {
     grid-template-columns: minmax(0, 1fr);

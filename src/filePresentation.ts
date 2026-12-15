@@ -19,7 +19,8 @@ export function canOpenAttachment(file: FileAsset | undefined, web: boolean) {
 }
 export function attachmentHint(file: FileAsset, web: boolean) {
   if (isDriveReference(file)) return file.drive_unavailable ? '暂不可访问 · 可在 Google Drive 中检查权限，或刷新信息' : '仅链接 · 在 Google Drive 中打开'
-  if (!file.cloud_available && (web || isCloudReference(file.path))) return '仅元数据 · 请先手动上传内容'
-  if (isCloudReference(file.path) && !web) return '云端内容可用 · 请到文件页下载到本机'
+  if (web && !file.cloud_available) return '仅元数据 · 请先手动上传内容'
+  if (!web && isCloudReference(file.path)) return file.cloud_available ? '云端内容可用 · 请到文件页下载到本机' : '仅有文件信息 · 本机文件未找到'
+  if (!web && file.path.startsWith('drive://')) return '请设置本机 Drive 同步文件夹，或检查目录是否可访问'
   return file.missing ? '本机文件未找到' : ''
 }

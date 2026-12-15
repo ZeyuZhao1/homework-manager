@@ -5,13 +5,14 @@ import type { Assignment, CommonFile, Course, DirectoryEntry, FileHistoryEvent, 
 import type { ApplyImport, ImportPreview, RemoteSnapshot } from './importSync'
 import { cloudService, webSync } from './sync/web'
 import type { MacosChromeState } from './types'
+import type { AssignmentSaveResult, TrashedAssignment } from './types'
 import type { DriveFileInfo } from './drive/types'
 import type { BatchRelinkPreview, BatchRelinkSelection } from './BatchRelinkDialog'
 import type { ApplySemesterReuse, CourseTemplate, SemesterReusePreview, SemesterReuseResult } from './courseReuseModel'
 import type { ReminderResult, ReminderSettings } from './reminders'
 import { attachmentName, isCloudReference, isDriveReference } from './filePresentation'
 import { requirements, requirementFields } from './assignmentWorkflow'
-import type { CheckpointInput, CheckedFile, RevisionInput, SubmissionInput, Workflow } from './assignmentWorkflow'
+import type { CheckpointInput, CheckedFile, RevisionInput, SharedCheckpoint, SubmissionInput, Workflow } from './assignmentWorkflow'
 
 const desktop = isTauri()
 const root = 'D:\\share\\University\\Year 1 Fall'
@@ -22,7 +23,7 @@ const previewAssignments: Assignment[] = [
   { id: 'sample-2', course_id: previewCourses[1].id, title: '第 4 次作业：多元函数', description: '教材第 84 页第 3–6 题', due_at: '2026-09-27T23:59:00', status: 'todo', submission_label: '课程平台', submission_url: '', submission_notes: '', source_name: '', source_text: '', created_at: '', updated_at: '', custom_fields: {} },
   { id: 'sample-3', course_id: previewCourses[1].id, title: '习题课练习 2', description: '', due_at: '2026-09-18T18:00:00', status: 'done', submission_label: '邮件', submission_url: '', submission_notes: '', source_name: '', source_text: '', created_at: '', updated_at: '', custom_fields: {} },
 ]
-type PreviewSnapshot = Snapshot & { workflows?: Record<string, Workflow> }
+type PreviewSnapshot = Snapshot & { workflows?: Record<string, Workflow>; trashed?: Record<string, string> }
 let previewState: PreviewSnapshot = {
   semesters: [{ id: semesterId, name: '2026 秋季', source_root: root }], courses: previewCourses, assignments: previewAssignments,
   files: [
@@ -39,8 +40,10 @@ let previewState: PreviewSnapshot = {
 try { const saved = localStorage.getItem('homeworkbook-preview'); if (saved) previewState = JSON.parse(saved) as PreviewSnapshot; previewState.recent_values ||= {}; previewState.common_files ||= []; previewState.module_file_links ||= []; previewState.file_history ||= []; previewState.assignments.forEach(a => { a.custom_fields ||= {} }); if (['{course}-{assignment}-{role}-v{version}','{course_code}-{material}-hw-{sections}'].includes(previewState.settings.naming_template)) previewState.settings.naming_template = '{course_code}-{material}-hw-{scope}' } catch { /* preview data is disposable */ }
 function persist() { localStorage.setItem('homeworkbook-preview', JSON.stringify(previewState)) }
 function clone(): Snapshot {
-  const { workflows: _workflows, ...snapshot } = previewState
-  return structuredClone(snapshot)
+  const { workflows: _workflows, trashed, ...snapshot } = previewState
+  const assignments = snapshot.assignments.filter(item => !trashed?.[item.id])
+  const links = snapshot.links.filter(link => !trashed?.[link.assignment_id])
+  return structuredClone({ ...snapshot, assignments, links })
 }
 function newId() { return crypto.randomUUID() }
 const previewModuleKey = (moduleId: string) => `homeworkbook-preview-module-${moduleId}`
@@ -94,7 +97,7 @@ export type MacosContentControl = {
   context?: string
   opaque?: boolean
   tint?: 'accent' | 'destructive'
-  symbol?: 'plus' | 'pencil' | 'trash' | 'chevron.right'
+  symbol?: 'plus' | 'pencil' | 'trash' | 'chevron.left' | 'chevron.right'
 }
 
 const localService = {
@@ -172,6 +175,10 @@ const localService = {
     for (const field of ['title', 'submission_label', 'submission_url', 'submission_notes'] as const) { const value = payload[field].trim(); if (value) previewState.recent_values[field] = [value, ...(previewState.recent_values[field] || []).filter(v => v !== value)].slice(0, 12) }
     persist(); return id
   },
+  async saveAssignmentForView(payload: Assignment, original?: Assignment): Promise<AssignmentSaveResult> {
+    if (desktop) return invoke('save_assignment_for_view', { payload, original })
+    return { id: await this.saveAssignment(payload, original) }
+  },
   async saveAssignmentsBatch(assignments: Assignment[], paths: string[], fileRole: FileRole): Promise<string[]> {
     if (desktop) return invoke<string[]>('save_assignments_batch', { payload: { assignments, paths, file_role: fileRole } })
     const ids: string[] = []
@@ -185,7 +192,34 @@ const localService = {
   async deleteAssignment(id: string) {
     if (desktop) return invoke<void>('delete_assignment', { id })
     previewState.links.filter(link => link.assignment_id === id).forEach(link => { const file = previewState.files.find(f => f.id === link.file_id); if (file) trackPreview(file.id,'unlinked',file.path,link,'因删除作业移除关联') })
-    previewState.assignments = previewState.assignments.filter(x => x.id !== id); previewState.links = previewState.links.filter(x => x.assignment_id !== id); persist()
+    previewState.assignments = previewState.assignments.filter(x => x.id !== id); previewState.links = previewState.links.filter(x => x.assignment_id !== id)
+    if (previewState.trashed) delete previewState.trashed[id]
+    if (previewState.workflows) delete previewState.workflows[id]
+    persist()
+  },
+  async listTrashedAssignments(): Promise<TrashedAssignment[]> {
+    if (desktop) return invoke('list_trashed_assignments')
+    return previewState.assignments.flatMap(({ id, title, course_id }) => {
+      const trashed_at = previewState.trashed?.[id]
+      return trashed_at ? [{ id, title, course_id, trashed_at }] : []
+    })
+  },
+  async trashAssignment(id: string): Promise<void> {
+    if (desktop) return invoke('trash_assignment', { id })
+    previewAssignment(id)
+    previewState.trashed = { ...previewState.trashed, [id]: previewState.trashed?.[id] || new Date().toISOString() }
+    persist()
+  },
+  async restoreTrashedAssignment(id: string): Promise<void> {
+    if (desktop) return invoke('restore_trashed_assignment', { id })
+    if (!previewState.trashed?.[id]) throw new Error('回收站中已没有这项作业')
+    delete previewState.trashed[id]
+    persist()
+  },
+  async purgeTrashedAssignment(id: string): Promise<void> {
+    if (desktop) return invoke('purge_trashed_assignment', { id })
+    if (!previewState.trashed?.[id]) throw new Error('回收站中已没有这项作业')
+    await this.deleteAssignment(id)
   },
   async saveSettings(payload: Settings) {
     if (desktop) return invoke<void>('save_settings', { payload })
@@ -327,6 +361,18 @@ const localService = {
     return invoke<string>('restore_database', { token })
   },
   async compactDatabase() { if (desktop) return invoke<void>('compact_database') },
+  async readSharedCheckpoint(assignmentId: string): Promise<SharedCheckpoint | null> {
+    if (desktop) return invoke('read_shared_checkpoint', { assignmentId })
+    throw new Error('跨设备续做需要授权的个人云')
+  },
+  async writeSharedCheckpoint(assignmentId: string, input: CheckpointInput): Promise<SharedCheckpoint> {
+    if (desktop) return invoke('write_shared_checkpoint', { assignmentId, input })
+    throw new Error('跨设备续做需要授权的个人云')
+  },
+  async deleteSharedCheckpoint(assignmentId: string): Promise<void> {
+    if (desktop) return invoke('delete_shared_checkpoint', { assignmentId })
+    throw new Error('跨设备续做需要授权的个人云')
+  },
   async readAssignmentWorkflow(assignmentId: string): Promise<Workflow> {
     if (desktop) return invoke('read_assignment_workflow', { assignmentId })
     previewAssignment(assignmentId)

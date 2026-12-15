@@ -125,7 +125,7 @@ async fn watch(
     }
 }
 
-pub(super) fn stop(id: Option<&str>) {
+pub(crate) fn stop(id: Option<&str>) {
     if let Ok(mut active) = WATCH.lock() {
         if active
             .as_ref()
@@ -155,6 +155,11 @@ pub(crate) fn sync_watch_start(
     }
     let request = watch_request(&config.server_url, &secret(&config.device_id)?)?;
     let mut active = WATCH.lock().map_err(|_| "无法启动同步通知")?;
+    #[cfg(target_os = "macos")]
+    if !*super::WORKSPACE_VISIBLE.borrow() {
+        let _ = events.send(WatchEvent::Closed { reason: CloseReason::Inactive });
+        return Ok(());
+    }
     if let Some((_, task)) = active.take() {
         task.abort();
     }

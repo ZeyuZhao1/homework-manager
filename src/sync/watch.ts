@@ -4,7 +4,7 @@ export type CloseReason = 'retry' | 'legacy' | 'inactive' | 'revoked'
 export type WatchConnection = (notify: (notice: SyncNotice) => void, closed: (reason: CloseReason) => void) => () => void
 
 /** While the watch is unavailable, the caller can run its existing HTTP polling. */
-export function createSyncWatch(connect: WatchConnection, notify: (notice: SyncNotice) => void, setLive: (live: boolean) => void) {
+export function createSyncWatch(connect: WatchConnection, notify: (notice: SyncNotice) => void, setLive: (live: boolean, reason?: CloseReason) => void) {
   let running = false
   let generation = 0
   let failures = 0
@@ -27,7 +27,7 @@ export function createSyncWatch(connect: WatchConnection, notify: (notice: SyncN
       generation++
       disconnect?.()
       disconnect = undefined
-      setLive(false)
+      setLive(false, reason)
       if (reason === 'inactive' || reason === 'revoked') {
         running = false
         return

@@ -3,17 +3,20 @@ import { deadlineLabel, deadlineTime, deadlineZone } from './deadline'
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import type { ReactNode } from 'react'
+import type { ReactNode, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { AlertCircle, CheckCircle2, ChevronRight, Clock3, ExternalLink, File, FileText, History, Pencil, Plus, X } from 'lucide-react'
 import { service } from './service'
+import { webSync } from './sync/web'
 import { attachmentName, attachmentLocation, attachmentHint, canOpenAttachment, readableFileName, isCloudReference, isDriveReference } from './filePresentation'
 import { PrintFileActions } from './printing'
 import { FileContextMenu } from './FileContextMenu'
 import { roleLabels, statusLabels } from './types'
+import type { WorkflowAction } from './assignmentWorkflow'
 import type { Assignment, Course, FileAsset, FileHistoryEvent, FileLink, FileRole, ModuleDescriptor, Status } from './types'
 import './assignmentList.css'
 import './assignmentViews.css'
 
+const SharedCheckpointDialog = lazy(() => import('./SharedCheckpointDialog'))
 const AssignmentWorkflowPanel = lazy(() => import('./AssignmentWorkflowPanel'))
 
 export function errorText(error: unknown) { return error instanceof Error ? error.message : String(error) }
@@ -110,10 +113,22 @@ export function Modal({ title, onClose, children, footer, wide = false, closeDis
 }
 
 export function AssignmentMobileSummary({ course, status, due, overdue = false, extra }: { course: string; status: ReactNode; due: string; overdue?: boolean; extra?: ReactNode }) {
-  return <div className="assignment-mobile-summary"><span className="assignment-card-course">{course}{extra ? <span className="assignment-card-extra"> · {extra}</span> : null}</span><div className="assignment-card-meta"><span className={`assignment-card-due ${overdue ? 'date-overdue' : ''}`}>{due}</span><span className="assignment-card-state">{status}</span></div><ChevronRight className="assignment-card-chevron" size={16} aria-hidden="true" /></div>
+  return <div className="assignment-mobile-summary">{course || extra ? <span className="assignment-card-course">{course}{extra ? <span className="assignment-card-extra">{course ? ' · ' : null}{extra}</span> : null}</span> : null}<div className="assignment-card-meta"><span className={`assignment-card-due ${overdue ? 'date-overdue' : ''}`}>{due}</span><span className="assignment-card-state">{status}</span></div><ChevronRight className="assignment-card-chevron" size={16} aria-hidden="true" /></div>
 }
 
-export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor, groupRows = [], groupLabels = {}, semesters, searchMatches, sortByStart = false, mode = 'assignments', emptyFiltered = false, onResetFilters }: { items: Assignment[]; courses: Course[]; selectedId: string; onSelect: (id: string) => void; filesFor: (id: string) => number; groupRows?: { id:string; sortAt:string|null; node:ReactNode }[]; groupLabels?: Record<string, string>; semesters?: Map<string, string>; searchMatches?: Map<string, string>; sortByStart?: boolean; mode?: 'assignments' | 'plans'; emptyFiltered?: boolean; onResetFilters?: () => void }) {
+function moveAssignmentFocus(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const { key } = event
+  if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'Home' && key !== 'End') return
+  const list = event.currentTarget.closest('tbody')?.querySelectorAll<HTMLButtonElement>('.assignment-title-button')
+  if (!list?.length) return
+  const current = Array.from(list).indexOf(event.currentTarget)
+  const target = key === 'Home' ? 0 : key === 'End' ? list.length - 1 : current + (key === 'ArrowUp' ? -1 : 1)
+  event.preventDefault()
+  list[target]?.focus()
+}
+
+export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor, groupRows = [], groupLabels = {}, semesters, searchMatches, sortByStart = false, mode = 'assignments', emptyFiltered = false, onResetFilters }: { items: Assignment[]; courses: Course[]; selectedId: string; onSelect: (id: string, opener?: HTMLElement | null) => void; filesFor: (id: string) => number; groupRows?: { id:string; sortAt:string|null; node:ReactNode }[]; groupLabels?: Record<string, string>; semesters?: Map<string, string>; searchMatches?: Map<string, string>; sortByStart?: boolean; mode?: 'assignments' | 'plans'; emptyFiltered?: boolean; onResetFilters?: () => void }) {
   const courseNames = new Map(courses.map(course => {
     const semester = semesters?.get(course.semester_id)
     return [course.id, semester ? `${course.name} · ${semester}` : course.name]
@@ -140,11 +155,13 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
     const selected = selectedId === item.id
     return { key: `assignment-${item.id}`, sortAt: sortAt(item), node:
       <tr className={`assignment-row ${selected ? 'selected' : ''}`} onClick={event => {
-        event.currentTarget.querySelector('button')?.focus({ preventScroll: true })
-        onSelect(item.id)
+        const opener = event.currentTarget.querySelector('button')
+        opener?.focus({ preventScroll: true })
+        onSelect(item.id, opener)
       }}>
         <td>
-          <button type="button" className="table-title assignment-title-button" aria-current={selected || undefined} aria-label={`打开作业：${item.title}`}>
+          <button type="button" className="table-title assignment-title-button" aria-current={selected || undefined} aria-label={`打开作业：${item.title}`}
+            onKeyDown={service.isDesktop ? moveAssignmentFocus : undefined}>
             <FileText size={18} strokeWidth={1.8} aria-hidden="true" />
             <span>{item.title}{seriesTitle ? <small className="assignment-series-label" title={`周期作业 · ${seriesTitle}`}>{seriesTitle}</small> : null}</span>
           </button>
@@ -197,7 +214,9 @@ function LinkedFile({ link, file, printModules, onEdit, onRename, onRelink }: { 
   } />
 }
 
-export function AssignmentDetail({ item, course, links, files, fileHistory, onEdit, onDelete, onAddFile, onEditLink, onRename, onStatus, onRelink, printModules, onClose, addon, onWorkflowChanged }: { item: Assignment; course?: Course; links: FileLink[]; files: FileAsset[]; fileHistory: FileHistoryEvent[]; onEdit: () => void; onDelete: () => void; onAddFile: (role: FileRole) => void; onEditLink: (link: FileLink) => void; onRename: (link: FileLink) => void; onStatus: (status: Status) => void | Promise<void>; onRelink: (file: FileAsset) => void; printModules: ModuleDescriptor[]; onClose?: () => void; addon?: ReactNode; onWorkflowChanged: () => Promise<void> }) {
+export function AssignmentDetail({ item, course, links, files, fileHistory, onEdit, onDelete, onAddFile, onEditLink, onRename, onStatus, onRelink, printModules, onClose, addon, onWorkflowChanged }: { item: Assignment; course?: Course; links: FileLink[]; files: FileAsset[]; fileHistory: FileHistoryEvent[]; onEdit: () => void; onDelete?: () => void; onAddFile: (role: FileRole) => void; onEditLink: (link: FileLink) => void; onRename: (link: FileLink) => void; onStatus: (status: Status) => void | Promise<void>; onRelink: (file: FileAsset) => void; printModules: ModuleDescriptor[]; onClose?: () => void; addon?: ReactNode; onWorkflowChanged: () => Promise<void> }) {
+  const [checkpointRevision, setCheckpointRevision] = useState(0)
+  const [workflowAction, setWorkflowAction] = useState<{ assignmentId: string; action: WorkflowAction } | null>(null)
   const commandBar = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const bar = commandBar.current
@@ -276,6 +295,7 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
     historyGroups[role === 'solution' ? 0 : role === 'prompt' || role === 'reference' ? 1 : 2].events.push(event)
   }
   const nonEmptyHistoryGroups = historyGroups.filter(group => group.events.length)
+  const submissionUrl = urlIsSafe(item.submission_url) ? item.submission_url : ''
   return <section className="detail-panel"><div className="detail-heading"><div className="detail-title-row">
     <div className="detail-title"><div className="detail-icon"><FileText size={24} /></div><div><h2>{item.title}</h2><p>{course?.name || '未匹配课程'}</p></div></div>
     {onClose ? <button className="icon-button detail-close" type="button" onClick={onClose} title="关闭详情" aria-label="关闭详情"><X size={17} aria-hidden="true" /></button> : null}
@@ -286,7 +306,7 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
         <select data-native-control="detail-status" data-native-opaque className={`status-select status-${item.status}`} value={item.status} disabled={statusBusy} aria-busy={statusBusy} onChange={event => void changeStatus(event.target.value as Status)} aria-label="作业状态">
           {Object.entries(statusLabels).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
         </select>
-        {item.status === 'done' && urlIsSafe(item.submission_url) ? <button type="button" className="button button-primary" data-native-control="detail-submit" data-native-tint="accent" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>打开提交平台</button> : null}
+        {item.status === 'done' && submissionUrl ? <button type="button" className="button button-primary" data-native-control="detail-submit" data-native-tint="accent" onClick={() => { void service.openUrl(submissionUrl).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>打开提交平台</button> : null}
         <select className="detail-menu detail-add" data-native-control="detail-add" data-native-pull-down data-native-tint="accent"
           aria-label="添加附件" value="" onChange={event => {
             const role = event.currentTarget.value
@@ -294,37 +314,51 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
           }}>
           <option value="" disabled>添加附件</option><option value="prompt">添加材料…</option><option value="solution">添加解答…</option>
         </select>
+        {item.status === 'done' ? <button type="button" className="button button-quiet" data-native-control="detail-mark-submitted" disabled={statusBusy} onClick={() => void changeStatus('submitted')}>标为已提交</button> : null}
+        <button className="button button-quiet detail-secondary detail-web-action" onClick={onEdit}><Pencil size={16} />编辑</button>
         <select className="detail-menu detail-more" data-native-control="detail-more" data-native-pull-down
           aria-label="更多作业操作" value="" onChange={event => {
-            if (event.currentTarget.value === 'edit') onEdit()
-            if (event.currentTarget.value === 'delete') onDelete()
-            if (event.currentTarget.value === 'ready') void changeStatus('done')
+            const action = event.currentTarget.value
+            if (action === 'edit') onEdit()
+            if (action === 'delete') onDelete?.()
+            if (action === 'ready') void changeStatus('done')
+            if (action === 'submission' || action === 'revision' || action === 'checkpoint' || action === 'shared-checkpoint') {
+              setWorkflowAction({ assignmentId: item.id, action })
+            }
           }}>
-          <option value="" disabled>更多</option>{(item.status === 'todo' || item.status === 'doing') && !statusBusy ? <option value="ready">标为待提交</option> : null}<option value="edit">编辑作业…</option><option value="delete">删除作业…</option>
+          <option value="" disabled>更多</option>
+          {(item.status === 'todo' || item.status === 'doing') && !statusBusy ? <option value="ready">标为待提交</option> : null}
+          <option value="edit">编辑作业…</option>
+          {!service.isCloud ? <>
+            <option value="submission">提交检查…</option>
+            <option value="revision">公告修订…</option>
+            <option value="checkpoint">续做位置…</option>
+          </> : null}
+          {service.isDesktop || service.isCloud && webSync.supportsSharedCheckpoint ? <option value="shared-checkpoint">跨设备续做…</option> : null}
+          {onDelete ? <option value="delete">移入回收站</option> : null}
         </select>
-        <button className="button button-quiet detail-secondary detail-web-action" onClick={onEdit}><Pencil size={16} />编辑</button>
-        {item.status === 'done' ? <button type="button" className="button button-quiet" data-native-control="detail-mark-submitted" disabled={statusBusy} onClick={() => void changeStatus('submitted')}>标记已提交</button> : null}
       </div>
     </div>
     <div className="detail-body" key={item.id} data-native-scroll-under>{statusBusy ? <span className="detail-saving" role="status">保存中…</span> : null}{statusError ? <InlineError>{statusError}</InlineError> : null}
     <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text overdue-label">已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}
     {!service.isCloud ? <Suspense fallback={null}>
-      <AssignmentWorkflowPanel key={item.id} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged} />
+      <AssignmentWorkflowPanel key={item.id + ":" + checkpointRevision} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged}
+        action={workflowAction?.assignmentId === item.id && workflowAction.action !== 'shared-checkpoint' ? workflowAction.action : null} onCloseAction={() => setWorkflowAction(null)} />
     </Suspense> : null}
     </div>
       {links.length ? <>
-        <div className="detail-column">
+        <section className="detail-column" data-empty-attachment={!linksByRole.prompt.length && !linksByRole.reference.length || undefined}>
           <h3>题目材料</h3>
           {[...linksByRole.prompt, ...linksByRole.reference].map(fileRow)}
           {!linksByRole.prompt.length && !linksByRole.reference.length ? <p className="detail-empty">尚未关联题目或教材</p> : null}
           <button type="button" className="add-inline" onClick={() => onAddFile('prompt')}><Plus size={16} aria-hidden="true" />添加材料</button>
-        </div>
-        <div className="detail-column">
+        </section>
+        <section className="detail-column" data-empty-attachment={!linksByRole.solution.length || undefined}>
           <h3>我的解答</h3>
           {linksByRole.solution.map(fileRow)}
           {!linksByRole.solution.length ? <p className="detail-empty">尚未关联解答文件</p> : null}
           <button type="button" className="add-inline" onClick={() => onAddFile('solution')}><Plus size={16} aria-hidden="true" />添加解答</button>
-        </div>
+        </section>
       </> : <div className="detail-column">
         <h3>附件</h3>
         <p className="detail-empty">尚未添加题目材料或解答</p>
@@ -336,7 +370,15 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
     </div>
     {addon}
     {getPlannedStart(item) ? <div className="detail-notes"><h3>计划开始时间</h3><p>{fullDate(getPlannedStart(item))}</p></div> : null}
-    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}{service.isDesktop || fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{!service.isDesktop || desktopHistoryReady && !desktopHistory.error ? `${historyEvents.length} 条` : ''}</em></summary>{historyOpen ? (
+    {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}
+    {!service.isCloud ? <Suspense fallback={null}>
+      <AssignmentWorkflowPanel key={checkpointRevision} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged}
+        action={workflowAction?.assignmentId === item.id && workflowAction.action !== 'shared-checkpoint' ? workflowAction.action : null} onCloseAction={() => setWorkflowAction(null)} />
+    </Suspense> : null}
+    {workflowAction?.assignmentId === item.id && workflowAction.action === 'shared-checkpoint' ? <Suspense fallback={null}>
+      <SharedCheckpointDialog assignmentId={item.id} links={links} files={files} onClose={() => setWorkflowAction(null)} onLocalSaved={() => setCheckpointRevision(value => value + 1)} />
+    </Suspense> : null}
+    {service.isDesktop || fileHistory.length > 0 ? <details className="assignment-file-history" open={historyOpen} onToggle={event => setExpandedHistoryId(event.currentTarget.open ? item.id : '')}><summary><History size={16} /><span>作业文件历史</span><em>{!service.isDesktop || desktopHistoryReady && !desktopHistory.error ? `${historyEvents.length} 条` : ''}</em></summary>{historyOpen ? (
       service.isDesktop && !desktopHistoryReady ? <p className="history-empty" role="status">正在读取文件历史…</p> :
       service.isDesktop && desktopHistory?.error ? <div className="history-empty"><InlineError>{desktopHistory.error}</InlineError><button type="button" className="button button-quiet" onClick={() => { setDesktopHistory(null); setHistoryRetry(value => value + 1) }}>重试</button></div> :
       nonEmptyHistoryGroups.length ? <div className="assignment-history-groups">{nonEmptyHistoryGroups.map(group => <section key={group.key}><h4>{group.label}</h4>{group.events.slice(0,30).map(event => { const asset = filesById.get(event.file_id); return <div className="assignment-history-row" key={event.id}><span className={`file-history-dot event-${event.event_type}`} /><div><div><strong>{historyLabels[event.event_type] || event.event_type}</strong><time>{fullDate(event.occurred_at)}</time></div><button className="assignment-history-file" title={asset ? attachmentLocation(asset) : fileName(event.path)} disabled={!canOpenAttachment(asset, service.isCloud)} onClick={() => { if (asset) void service.openFile(asset.id).catch(error => window.alert(`打开文件失败：${errorText(error)}`)) }}>{asset ? attachmentName(asset) : fileName(event.path)}</button>{event.details ? <small>{event.details}</small> : null}</div></div> })}</section>)}</div> : <div className="history-empty">尚无文件历史；关联解答或题目文件后会开始记录。</div>) : null}</details> : null}{item.source_name || item.source_text ? <details className="source-detail"><summary>来源内容 {item.source_name ? `· ${item.source_name}` : ''}</summary><p>{item.source_text || '没有保存来源原文'}</p></details> : null}</div></div></section>

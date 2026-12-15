@@ -25,7 +25,7 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
   assignments: Assignment[]
   groups: AssignmentGroup[]
   courses: Course[]
-  onOpenAssignment: (id: string) => void
+  onOpenAssignment: (id: string, opener?: HTMLElement) => void
   onOpenGroup: (id: string) => void
   onViewAll: (filter: OverviewFilter) => void
 }) {
@@ -60,10 +60,10 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
         <div className="overview-all"><button type="button" aria-label="查看完整作业列表" data-native-control="overview-all" data-native-symbol="chevron.right" onClick={() => onViewAll('all')}>作业列表 <ChevronRight size={16} aria-hidden="true" /></button></div>
       </div>
       <div className="overview-selectors">
-        <div className="overview-tabs" role="group" aria-label="筛选待办" data-native-control="overview-tabs">
+        <div className="overview-tabs touch-segments" role="group" aria-label="筛选待办" data-native-control="overview-tabs">
           {queueTabs.map(({ id, label }) => <button type="button" key={id} className={tab === id ? 'active' : ''} aria-pressed={tab === id} onClick={() => chooseTab(id)}>{label}</button>)}
         </div>
-        {calendarEnabled ? <div className="overview-layout" role="group" aria-label="待办视图" data-native-control="overview-layout">
+        {calendarEnabled ? <div className="overview-layout touch-segments" role="group" aria-label="待办视图" data-native-control="overview-layout">
           {([['list', '清单'], ['calendar', '日历']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={layout === key} className={layout === key ? 'active' : ''} onClick={() => chooseLayout(key)}>{label}</button>)}
         </div> : null}
       </div>

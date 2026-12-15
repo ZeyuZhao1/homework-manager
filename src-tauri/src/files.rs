@@ -511,9 +511,11 @@ fn make_preview(conn: &rusqlite::Connection, link_id: &str, naming: &NamingInput
         [link_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))
     ).map_err(|e| e.to_string())?;
     if old_path.starts_with("gdrive:") { return Err("Drive 引用不能在本机重命名".into()); }
-    let old_path = course_paths::resolve(conn, &old_path)?;
+    let stored = old_path;
+    let old_path = course_paths::resolve(conn, &stored)?;
     let path = Path::new(&old_path);
     if !path.is_file() { return Err("原文件不存在，请先重新定位".into()); }
+    course_paths::require_unshared_file(conn, &file_id, &stored, path)?;
     let role_name = match role.as_str() { "prompt" => "题目", "reference" => "参考", _ => "解答" };
     let template = current_settings(conn)?.naming_template;
     let semester: String = conn.query_row("SELECT s.name FROM semesters s JOIN courses c ON s.id=c.semester_id JOIN assignments a ON c.id=a.course_id JOIN assignment_files l ON a.id=l.assignment_id WHERE l.id=?1", [link_id], |r| r.get(0)).map_err(|e| e.to_string())?;
@@ -607,10 +609,11 @@ fn undo_rename_impl(conn: &mut rusqlite::Connection, id: &str) -> Result<(), Str
     let latest: String = conn.query_row("SELECT id FROM rename_history WHERE file_id=?1 AND undone_at IS NULL ORDER BY changed_at DESC,rowid DESC LIMIT 1", [&file_id], |r| r.get(0)).map_err(|e| e.to_string())?;
     if latest != id { return Err("请先撤回此文件较新的改名".into()); }
     let current: String = conn.query_row("SELECT path FROM file_assets WHERE id=?1", [&file_id], |r| r.get(0)).map_err(|e| e.to_string())?;
-    let current = course_paths::resolve(conn, &current)?;
+    let resolved = course_paths::resolve(conn, &current)?;
     let old_path = course_paths::resolve(conn, &old_path)?;
     let new_path = course_paths::resolve(conn, &new_path)?;
-    if current != new_path || !Path::new(&new_path).is_file() { return Err("文件已在应用外移动或改名，无法安全撤回".into()); }
+    if resolved != new_path || !Path::new(&new_path).is_file() { return Err("文件已在应用外移动或改名，无法安全撤回".into()); }
+    course_paths::require_unshared_file(conn, &file_id, &current, Path::new(&new_path))?;
     if Path::new(&old_path).exists() { return Err("原文件名已被占用".into()); }
     if metadata_signature(Path::new(&new_path))? != (size,modified) { return Err("文件内容或修改时间已变化，无法安全撤回".into()); }
     rename_exclusive(Path::new(&new_path),Path::new(&old_path)).map_err(|e| e.to_string())?;
@@ -718,6 +721,7 @@ mod tests {
             CREATE TABLE courses(id TEXT PRIMARY KEY,semester_id TEXT,name TEXT,code TEXT,folder_path TEXT DEFAULT '');
             CREATE TABLE assignments(id TEXT PRIMARY KEY,course_id TEXT,title TEXT);
             CREATE TABLE file_assets(id TEXT PRIMARY KEY,path TEXT UNIQUE);
+            CREATE TABLE sync_files(id TEXT PRIMARY KEY,drive_id TEXT,course_path TEXT,drive_path TEXT);
             CREATE TABLE assignment_files(id TEXT PRIMARY KEY,assignment_id TEXT,file_id TEXT,role TEXT,page TEXT,chapter TEXT,problem TEXT,note TEXT);
             CREATE TABLE rename_history(id TEXT PRIMARY KEY,file_id TEXT,old_path TEXT,new_path TEXT,file_size INTEGER,modified_at_ms INTEGER,changed_at TEXT,undone_at TEXT);
             CREATE TABLE file_history(id TEXT PRIMARY KEY,file_id TEXT,link_id TEXT,assignment_id TEXT,assignment_title TEXT,event_type TEXT,path TEXT,details TEXT,file_size INTEGER,modified_at_ms INTEGER,occurred_at TEXT);
@@ -785,6 +789,7 @@ mod tests {
             CREATE TABLE courses(id TEXT PRIMARY KEY,semester_id TEXT,name TEXT,code TEXT,folder_path TEXT);
             CREATE TABLE assignments(id TEXT PRIMARY KEY,course_id TEXT,title TEXT); INSERT INTO assignments VALUES('a','c','Assignment');
             CREATE TABLE file_assets(id TEXT PRIMARY KEY,path TEXT UNIQUE);
+            CREATE TABLE sync_files(id TEXT PRIMARY KEY,drive_id TEXT,course_path TEXT,drive_path TEXT);
             CREATE TABLE assignment_files(id TEXT PRIMARY KEY,assignment_id TEXT,file_id TEXT,role TEXT,page TEXT,chapter TEXT,problem TEXT,note TEXT);
             CREATE TABLE common_files(course_id TEXT,file_id TEXT,kind TEXT,label TEXT,PRIMARY KEY(course_id,file_id));
             CREATE TABLE module_file_links(id TEXT,module_id TEXT,owner_type TEXT,owner_id TEXT,owner_label TEXT,file_id TEXT,role TEXT,note TEXT,created_at TEXT,UNIQUE(module_id,owner_type,owner_id,file_id,role));

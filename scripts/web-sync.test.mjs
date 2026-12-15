@@ -414,3 +414,25 @@ test('browser displays localized cloud errors while preserving status and Chines
   reply = { error: '请先配置识别模型。', status: 400 }
   await assert.rejects(webSync.request('/ai/analyze', {}), { status: 400, message: '请先配置识别模型。' })
 })
+
+test('a rapid status reversal sends the requested state even before a snapshot arrives', async t => {
+  const { cloudService, server } = await fixture(t)
+  server.calls.length = 0
+  await cloudService.setAssignmentStatus('a1', 'doing')
+  await cloudService.setAssignmentStatus('a1', 'todo')
+  assert.deepEqual(server.calls.map(({ url, init }) => [url, JSON.parse(init.body).operations[0].changes[0].data]), [
+    ['/api/sync', { status: 'doing' }],
+    ['/api/sync', { status: 'todo' }],
+  ])
+  assert.equal(server.rows.find(row => row.entity_id === 'a1').data.status, 'todo')
+})
+
+test('saveAssignmentForView leaves view refresh to its caller', async t => {
+  const { cloudService, server } = await fixture(t)
+  const { assignments: [task] } = await cloudService.snapshot()
+  server.calls.length = 0
+  await cloudService.saveAssignmentForView({ ...task, title: 'Updated' })
+  const next = await cloudService.snapshot()
+  assert.equal(next.assignments[0].title, 'Updated')
+  assert.deepEqual(server.calls.map(({ url }) => url), ['/api/sync', '/api/snapshot'])
+})

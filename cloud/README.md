@@ -8,4 +8,6 @@
 
 `wrangler.jsonc` 仅用于本地模拟，不包含可复用的生产服务或账户。`pnpm cloud:dev` 使用本地绑定，`pnpm cloud:check` / `pnpm cloud:test` 进行类型检查与本地集成验证。公开 CI 不访问远端 Cloudflare 资源。
 
+更新后的 Durable Object 会在首次初始化时为现有业务表补建查询索引。该过程保留现有数据、游标及操作记录，部署模板沿用现有 SQLite 类迁移标签。
+
 克隆源码不会获得任何既有私人空间的使用权；新用户需要自己的账户、私有 R2 桶、初始化密钥，以及按需注册的 OAuth 应用。

@@ -1,8 +1,9 @@
+import type { CheckpointInput, SharedCheckpoint } from '../assignmentWorkflow'
 import type { CloudSnapshot, CloudSnapshotDelta, EntityData, EntityType, SyncEntity, SyncMutation, SyncOperation, SyncResponse } from './protocol'
 import { oversizedSyncTextField, syncLimits } from './protocol'
 import type { DriveFileInfo } from '../drive/types'
 import { driveFileUrl, validDriveId, validDriveKey } from '../drive/links'
-import type { Assignment, CommonFile, Course, FileHistoryEvent, FileLink, LinkBatchInput, LinkInput, ModuleDescriptor, Semester, Settings, Snapshot } from '../types'
+import type { Assignment, CommonFile, Course, FileHistoryEvent, FileLink, LinkBatchInput, LinkInput, ModuleDescriptor, Semester, Settings, Snapshot, TrashedAssignment } from '../types'
 
 let cloud = false
 let state: CloudSnapshot = { cursor: 0, entities: [], server_time: '' }
@@ -29,6 +30,9 @@ const serverErrorLabels = new Map([
   ['Invalid recurrence configuration', '周期计划设置无效，请检查安排和截止规则'],
   ['Invalid recurrence action', '此周期作业无法执行所选操作，请刷新后重试'],
   ['No uploaded content', '此附件尚未上传内容'],
+  ['Assignment not found', '这项作业尚未同步到个人云，或已移入回收站'],
+  ['Checkpoint link not found', '找不到附件关联，请先同步作业与附件信息'],
+  ['Assignment is not in the trash', '这项作业已不在回收站'],
 ])
 const statusErrorLabels: Record<number, string> = {
   400: '请求内容无效，请检查填写项',
@@ -56,6 +60,8 @@ let snapshotRead: Promise<CloudSnapshot> | undefined
 let loaded = false
 let supportsDelta = false
 let supportsSyncWatch = false
+let supportsAssignmentTrash = false
+let supportsSharedCheckpoint = false
 let snapshotGeneration = 0
 let requestRevision = 0
 let acceptedRevision = 0
@@ -132,7 +138,9 @@ async function mutate(changes: SyncMutation[], operationId: string = crypto.rand
   if (!changes.length) return
   for (const change of changes) checkSyncFields(change.data)
   const operation = { operation_id: operationId, changes }
-  try { await sendOperation(operation) } catch (error) { if (error instanceof TypeError) await sendOperation(operation); else throw error }
+  let result: SyncResponse
+  try { result = await sendOperation(operation) } catch (error) { if (error instanceof TypeError) result = await sendOperation(operation); else throw error }
+  if (!result.acknowledged.includes(operationId)) throw new Error('同步服务尚未确认写入')
   if (refreshView) await refresh(true)
 }
 function patch(type: EntityType, id: string, data: EntityData, original?: EntityData): SyncMutation {
@@ -141,7 +149,7 @@ function patch(type: EntityType, id: string, data: EntityData, original?: Entity
 }
 async function save(type: EntityType, input: { id?: string }, data: EntityData) { const id = input.id || crypto.randomUUID(); const original = (input as { [baseline]?: EntityData })[baseline]; await mutate([patch(type, id, data, original)]); return id }
 const pendingAssignments = new Map<string, { signature: string; operation: SyncOperation }>()
-async function saveAssignment(input: Assignment) {
+async function saveAssignment(input: Assignment, refreshView = true) {
   const id = input.id || crypto.randomUUID()
   const data = { ...input }
   const signature = JSON.stringify(data)
@@ -162,7 +170,7 @@ async function saveAssignment(input: Assignment) {
   }
   if (pendingAssignments.get(id)?.operation === operation) pendingAssignments.delete(id)
   // A confirmed write is complete. The caller can retry loading the view.
-  await refresh(true).catch(() => {})
+  if (refreshView) await refresh(true).catch(() => {})
   return id
 }
 const remove = (type: EntityType, id: string) => mutate([{ entity_type: type, entity_id: id, data: null }])
@@ -172,9 +180,13 @@ function history(fileId: string, event: FileHistoryEvent['event_type'], link?: P
 }
 function snapshot(): Snapshot {
   const rows = <T,>(type: EntityType) => entities(type) as unknown as T[]
+  const assignments = rows<Assignment & { trashed_at?: string | null }>('assignment')
+    .filter(row => !row.trashed_at)
+    .map(({ trashed_at: _trashedAt, ...row }) => editable({ ...row, custom_fields: row.custom_fields || {} }))
+  const active = new Set(assignments.map(row => row.id))
   const settings: Settings = { theme: 'light', naming_template: '{course_code}-{material}-hw-{scope}' }
   for (const row of entities('setting')) if (row.id === 'theme' || row.id === 'naming_template') Object.assign(settings, { [row.id]: row.value })
-  return { semesters: rows<Semester>('semester').map(row => editable({ ...row, source_root: '' })), courses: rows<Course>('course').map(row => editable({ ...row, folder_path: '' })), assignments: rows<Assignment>('assignment').map(row => editable({ ...row, custom_fields: row.custom_fields || {} })), files: entities('file').map(row => ({ id: row.id, name: String(row.name || '未命名文件'), path: row.drive_id ? `gdrive:${String(row.drive_id)}` : `cloud:${row.id}/${String(row.name || '未命名文件')}`, missing: false, cloud_available: !!row.cloud_version, mime: String(row.mime || 'application/octet-stream'), ...(row.drive_id ? { drive_id: String(row.drive_id), drive_resource_key: typeof row.drive_resource_key === 'string' ? row.drive_resource_key : undefined, drive_unavailable: !!row.drive_unavailable } : {}) })), links: rows<FileLink>('link').map(editable), common_files: rows('common_file'), module_file_links: rows('module_file_link'), renames: [], file_history: entities('history').map(row => ({ ...row, path: String(row.file_name || ''), details: '', file_size: null, modified_at_ms: null })) as unknown as FileHistoryEvent[], settings: editable(settings), recent_values: {} }
+  return { semesters: rows<Semester>('semester').map(row => editable({ ...row, source_root: '' })), courses: rows<Course>('course').map(row => editable({ ...row, folder_path: '' })), assignments, files: entities('file').map(row => ({ id: row.id, name: String(row.name || '未命名文件'), path: row.drive_id ? `gdrive:${String(row.drive_id)}` : `cloud:${row.id}/${String(row.name || '未命名文件')}`, missing: false, cloud_available: !!row.cloud_version, mime: String(row.mime || 'application/octet-stream'), ...(row.drive_id ? { drive_id: String(row.drive_id), drive_resource_key: typeof row.drive_resource_key === 'string' ? row.drive_resource_key : undefined, drive_unavailable: !!row.drive_unavailable } : {}) })), links: rows<FileLink>('link').filter(link => active.has(link.assignment_id)).map(editable), common_files: rows('common_file'), module_file_links: rows('module_file_link'), renames: [], file_history: entities('history').map(row => ({ ...row, path: String(row.file_name || ''), details: '', file_size: null, modified_at_ms: null })) as unknown as FileHistoryEvent[], settings: editable(settings), recent_values: {} }
 }
 function existingFile(path: string) {
   const selectedId = selectedIds.get(path)
@@ -330,6 +342,9 @@ const desktopOnly = async (): Promise<never> => { throw new Error('此功能需�
 export const webSync = {
   get isCloud() { return cloud }, request, entities, mutate, patch, refresh, snapshot, pickFiles,
   get supportsWatch() { return supportsSyncWatch },
+  get supportsAssignmentTrash() { return supportsAssignmentTrash },
+  get supportsSharedCheckpoint() { return supportsSharedCheckpoint },
+  withAssignmentStatus(assignment: Assignment, status: Assignment['status']) { return editable({ ...assignment, status }) },
   get cursor() { return state.cursor },
   pendingBaselines() { return state.pending_baselines || [] },
   async initialize() {
@@ -337,10 +352,12 @@ export const webSync = {
     cloud = true
     loaded = false
     const generation = ++snapshotGeneration
-    const health = await request<{ capabilities?: { snapshot_delta?: boolean; sync_watch?: boolean } }>('/health')
+    const health = await request<{ capabilities?: { snapshot_delta?: boolean; sync_watch?: boolean; assignment_trash?: boolean; shared_checkpoint?: boolean } }>('/health')
     if (generation === snapshotGeneration) {
       supportsDelta = health.capabilities?.snapshot_delta === true
       supportsSyncWatch = health.capabilities?.sync_watch === true
+      supportsAssignmentTrash = health.capabilities?.assignment_trash === true
+      supportsSharedCheckpoint = health.capabilities?.shared_checkpoint === true
     }
     await refresh(true)
     return true
@@ -355,6 +372,17 @@ export const webSync = {
 }
 export const cloudService = {
   async snapshot() { await refresh(); return snapshot() },
+  async readSharedCheckpoint(assignmentId: string): Promise<SharedCheckpoint | null> {
+    return (await request<{checkpoint: SharedCheckpoint | null}>(`/checkpoints/${encodeURIComponent(assignmentId)}`)).checkpoint
+  },
+  async writeSharedCheckpoint(assignmentId: string, input: CheckpointInput): Promise<SharedCheckpoint> {
+    const { checkpoint } = await request<{ checkpoint: SharedCheckpoint }>(`/checkpoints/${encodeURIComponent(assignmentId)}`, input, 'PUT')
+    return checkpoint
+  },
+  async deleteSharedCheckpoint(assignmentId: string): Promise<void> {
+    await request(`/checkpoints/${encodeURIComponent(assignmentId)}`, undefined, 'DELETE')
+  },
+
   async registerDriveFiles(files: DriveFileInfo[]): Promise<string[]> {
     if (!files.length || files.length > 100) throw new Error('每次请选择 1 至 100 个 Drive 文件')
     const changes: SyncMutation[] = [], ids: string[] = []
@@ -375,8 +403,16 @@ export const cloudService = {
   async deleteSemester(id: string) { if (entities('semester').length <= 1) throw new Error('至少需要保留一个学期'); await remove('semester', id) },
   saveCourse: (input: Course) => save('course', input, { semester_id: input.semester_id, name: input.name, code: input.code }),
   saveAssignment: (input: Assignment) => saveAssignment(input),
-  setAssignmentStatus: (id: string, status: Assignment['status']) => mutate([patch('assignment', id, { status })], undefined, false),
+  async saveAssignmentForView(input: Assignment) { return { id: await saveAssignment(input, false) } },
+  setAssignmentStatus: (id: string, status: Assignment['status']) => mutate([{ entity_type: 'assignment', entity_id: id, data: { status } }], undefined, false),
   deleteAssignment: (id: string) => remove('assignment', id),
+  async listTrashedAssignments(): Promise<TrashedAssignment[]> {
+    return entities('assignment').flatMap(row => typeof row.trashed_at === 'string' && typeof row.title === 'string' && typeof row.course_id === 'string'
+      ? [{ id: row.id, title: row.title, course_id: row.course_id, trashed_at: row.trashed_at }] : [])
+  },
+  trashAssignment: (id: string) => mutate([{ entity_type: 'assignment', entity_id: id, data: { trashed_at: new Date().toISOString() } }], undefined, false),
+  restoreTrashedAssignment: (id: string) => mutate([{ entity_type: 'assignment', entity_id: id, data: { trashed_at: null } }], undefined, false),
+  purgeTrashedAssignment: (id: string) => mutate([{ entity_type: 'assignment', entity_id: id, data: null, require_trashed: true }], undefined, false),
   saveAssignmentsBatch,
   saveSettings: (settings: Settings) => { const original = (settings as unknown as { [baseline]?: EntityData })[baseline]; return mutate(Object.entries(settings).filter(([key, value]) => !original || original[key] !== value).map(([key, value]) => patch('setting', key, { value }))) },
   async linkFile(input: LinkInput) { const file_id = await resolveFile(input.path); const id = input.id || crypto.randomUUID(); const data = { assignment_id: input.assignment_id, file_id, role: input.role, page: input.page, chapter: input.chapter, problem: input.problem, note: input.note }; await mutate([patch('link', id, data), history(file_id, input.id ? 'link_updated' : 'linked', { ...data, id })]); return id },
@@ -410,7 +446,7 @@ export const cloudService = {
   async searchCourseFiles(_courseId: string, query: string) { return (await cloudService.browseDirectory()).filter(file => file.name.toLowerCase().includes(query.toLowerCase())) },
   pickFiles,
   async openFile(id: string) { const file = entities('file').find(row => row.id === id); if (file?.drive_id) { const opened = window.open(driveFileUrl(String(file.drive_id), typeof file.drive_resource_key === 'string' ? file.drive_resource_key : undefined), '_blank', 'noopener,noreferrer'); void opened; return { used_module: false, location_applied: false, warning: null } } if (!file?.cloud_version) throw new Error('此附件只有元数据，尚未上传内容'); const response = await fetch(`/api/files/${encodeURIComponent(id)}/content`, { credentials: 'same-origin' }); if (!response.ok) throw new Error('无法读取附件'); const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a'); link.href = url; link.download = String(file.name || 'attachment'); link.click(); setTimeout(() => URL.revokeObjectURL(url), 60000); return { used_module: false, location_applied: false, warning: null } },
-  async listModules(builtins: Omit<ModuleDescriptor, 'enabled'>[] = []) { await refresh(); return builtins.map(module => ({ ...module, enabled: entities('module_state').find(row => row.id === module.id)?.enabled !== false })) },
+  async listModules(builtins: Omit<ModuleDescriptor, 'enabled'>[] = []) { if (!loaded) await refresh(); return builtins.map(module => ({ ...module, enabled: entities('module_state').find(row => row.id === module.id)?.enabled !== false })) },
   setModuleEnabled: (id: string, enabled: boolean) => mutate([patch('module_state', id, { enabled })]),
   modulesDirectory: async () => '桌面专属',
   pickDirectory: desktopOnly, pickBackupSave: desktopOnly, pickBackupOpen: desktopOnly, backup: desktopOnly, restore: desktopOnly, compactDatabase: desktopOnly, openFileDirectory: desktopOnly, openModulesDirectory: desktopOnly, relinkFile: desktopOnly, previewRename: desktopOnly, renameFile: desktopOnly, undoRename: desktopOnly, invokeModule: desktopOnly, previewAssignmentImport: desktopOnly, applyAssignmentImport: desktopOnly,

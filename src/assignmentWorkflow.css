@@ -1,6 +1,7 @@
-.workflow-panel, .workflow-fields { min-width: 0; }
+.workflow-fields { min-width: 0; }
 .workflow-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.workflow-panel .workflow-actions { margin-block: 10px; }
+.workflow-resume .text-link { min-height: 36px; gap: 8px; font-weight: 600; }
+.workflow-resume .text-link svg { flex: none; }
 .workflow-text, .workflow-file, .workflow-changes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .workflow-fields { display: grid; gap: 12px; }
 .workflow-attachment { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
@@ -16,8 +17,11 @@
 .workflow-fields textarea { min-width: 0; resize: vertical; }
 .workflow-record[open] > summary { margin-block-end: 8px; }
 .workflow-preview { min-width: 0; }
-.workflow-history, .workflow-record { margin-block: 8px; }
-.workflow-history summary, .workflow-record summary { cursor: pointer; }
+.workflow-record { margin-block: 8px; }
+.workflow-record summary { cursor: pointer; }
 .workflow-record summary time { margin-inline-start: 10px; }
 .workflow-preview .workflow-actions { justify-content: center; margin-block: 8px; }
+@media (pointer: coarse) {
+  .workflow-resume .text-link, .workflow-history > summary { min-height: 44px; }
+}
 .workflow-preview canvas { display: block; width: auto; max-width: 100%; height: auto; margin-inline: auto; border: 1px solid var(--border); background: white; }

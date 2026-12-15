@@ -1,4 +1,5 @@
 //! Optional, explicit personal synchronization. Payloads are constructed from a fixed whitelist.
+pub(crate) mod checkpoints;
 pub(crate) mod watch;
 
 use crate::db::AppState;
@@ -24,6 +25,22 @@ const RESPONSE_TOO_LARGE: &str = "同步响应超出大小限制";
 const CAPABILITIES_TTL: Duration = Duration::from_secs(5 * 60);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_CAPABILITIES: Mutex<Option<CachedCapabilities>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static WORKSPACE_VISIBLE: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_workspace_visible(visible: bool) {
+    let changed = WORKSPACE_VISIBLE.send_if_modified(|current| {
+        let changed = *current != visible;
+        *current = visible;
+        changed
+    });
+    if changed && !visible {
+        watch::stop(None);
+    }
+}
+
 struct Running;
 impl Drop for Running {
     fn drop(&mut self) {
@@ -94,6 +111,15 @@ pub struct Status {
     service_config_path: String,
     pub baseline_counts: Value,
 }
+
+#[derive(Debug, Serialize)]
+pub struct RuntimeStatus {
+    enabled: bool,
+    connected: bool,
+    pending: bool,
+    cursor: i64,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Config {
     #[serde(default)]
@@ -214,7 +240,7 @@ const SPECS: &[Spec] = &[
         kind: "file",
         table: "sync_files",
         key: "id",
-        columns: &["name", "mime", "size", "cloud_version", "drive_id", "drive_resource_key", "drive_unavailable", "course_path"],
+        columns: &["name", "mime", "size", "cloud_version", "drive_id", "drive_resource_key", "drive_unavailable", "course_path", "drive_path"],
         filter: "1",
     },
     Spec {
@@ -472,7 +498,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         let columns = { let mut stmt = conn.prepare("PRAGMA table_info(sync_files)").map_err(sql_error)?;
             let rows = stmt.query_map([], |r| r.get::<_,String>(1)).map_err(sql_error)?;
             rows.collect::<Result<Vec<_>,_>>().map_err(sql_error)? };
-        for (column, definition) in [("drive_id", "TEXT"), ("drive_resource_key", "TEXT"), ("drive_unavailable", "INTEGER NOT NULL DEFAULT 0"), ("course_path", "TEXT")] {
+        for (column, definition) in [("drive_id", "TEXT"), ("drive_resource_key", "TEXT"), ("drive_unavailable", "INTEGER NOT NULL DEFAULT 0"), ("course_path", "TEXT"), ("drive_path", "TEXT")] {
             if !columns.iter().any(|c| c == column) { conn.execute_batch(&format!("ALTER TABLE sync_files ADD COLUMN {column} {definition}")).map_err(sql_error)?; }
         }
         let needs_archive_column = conn.query_row(
@@ -512,7 +538,9 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
             UPDATE sync_runtime SET replaying=1 WHERE id=1;
             UPDATE sync_files SET course_path=NULL WHERE course_path='';
             DELETE FROM sync_outbox WHERE entity_type='file'
-              AND json_extract(data,'$.course_path')='' AND json_remove(data,'$.course_path')='{}';
+              AND json_extract(data,'$.course_path')=''
+              AND json_extract(data,'$.drive_path') IS NULL
+              AND json_remove(data,'$.course_path','$.drive_path')='{}';
             UPDATE sync_outbox SET data=json_remove(data,'$.course_path')
               WHERE entity_type='file' AND json_extract(data,'$.course_path')='';
             UPDATE sync_runtime SET replaying=0 WHERE id=1;
@@ -567,7 +595,21 @@ fn install_triggers(conn: &Connection) -> Result<(), String> {
             }
             conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_recurring_occurrence_update_intent; CREATE TRIGGER sync_recurring_occurrence_update_intent AFTER UPDATE OF state,assignment_id,overridden ON recurring_occurrences WHEN {guard} AND (NEW.state IS NOT OLD.state OR NEW.assignment_id IS NOT OLD.assignment_id OR NEW.overridden IS NOT OLD.overridden) BEGIN {} END;",queue_sql(spec.kind,"NEW.id","json_object('state',NEW.state,'assignment_id',NEW.assignment_id,'overridden',NEW.overridden)"))).map_err(sql_error)?;
         }
+        if spec.kind == "file" {
+            conn.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS sync_file_update_course_path;
+                 DROP TRIGGER IF EXISTS sync_file_update_drive_path;
+                 DROP TRIGGER IF EXISTS sync_file_update_location;
+                 CREATE TRIGGER sync_file_update_location AFTER UPDATE OF course_path,drive_path ON sync_files
+                 WHEN {guard} AND (NEW.course_path IS NOT OLD.course_path OR NEW.drive_path IS NOT OLD.drive_path)
+                 BEGIN {} END;",
+                queue_sql("file", "NEW.id", "json_object('course_path',NEW.course_path,'drive_path',NEW.drive_path)")
+            )).map_err(sql_error)?;
+        }
         for col in spec.columns {
+            if spec.kind == "file" && matches!(*col, "course_path" | "drive_path") {
+                continue;
+            }
             if spec.kind == "recurring_occurrence"
                 && matches!(*col, "state" | "assignment_id" | "overridden")
             {
@@ -594,7 +636,7 @@ fn install_triggers(conn: &Connection) -> Result<(), String> {
             } else {
                 "update"
             };
-            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_file_identity_{suffix}; CREATE TRIGGER sync_file_identity_{suffix} AFTER {event} ON file_assets WHEN (SELECT (enabled=1 OR EXISTS(SELECT 1 FROM sync_files WHERE id=NEW.id)) AND replaying=0 FROM sync_runtime WHERE id=1) AND NEW.path NOT LIKE 'cloud://%' AND NEW.path NOT LIKE 'gdrive:%' BEGIN INSERT INTO sync_files(id,name,course_path) VALUES(NEW.id,(WITH RECURSIVE parts(s) AS (SELECT replace(NEW.path,char(92),'/') UNION ALL SELECT substr(s,instr(s,'/')+1) FROM parts WHERE instr(s,'/')>0) SELECT CASE WHEN NEW.path LIKE 'course://%' THEN replace(replace(s,'%5C',char(92)),'%25','%') ELSE s END FROM parts WHERE instr(s,'/')=0),CASE WHEN NEW.path LIKE 'course://%' THEN NEW.path END) ON CONFLICT(id) DO UPDATE SET name=excluded.name,course_path=excluded.course_path; END;")).map_err(sql_error)?;
+            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS sync_file_identity_{suffix}; CREATE TRIGGER sync_file_identity_{suffix} AFTER {event} ON file_assets WHEN (SELECT (enabled=1 OR EXISTS(SELECT 1 FROM sync_files WHERE id=NEW.id)) AND replaying=0 FROM sync_runtime WHERE id=1) AND NEW.path NOT LIKE 'cloud://%' AND NEW.path NOT LIKE 'gdrive:%' BEGIN INSERT INTO sync_files(id,name,course_path,drive_path) VALUES(NEW.id,(WITH RECURSIVE parts(s) AS (SELECT replace(NEW.path,char(92),'/') UNION ALL SELECT substr(s,instr(s,'/')+1) FROM parts WHERE instr(s,'/')>0) SELECT CASE WHEN NEW.path LIKE 'course://%' OR NEW.path LIKE 'drive://%' THEN replace(replace(s,'%5C',char(92)),'%25','%') ELSE s END FROM parts WHERE instr(s,'/')=0),CASE WHEN NEW.path LIKE 'course://%' THEN NEW.path END,CASE WHEN NEW.path LIKE 'drive://%' THEN NEW.path END) ON CONFLICT(id) DO UPDATE SET name=excluded.name,course_path=excluded.course_path,drive_path=excluded.drive_path; END;")).map_err(sql_error)?;
         }
     }
     if exists(conn, "file_history")? {
@@ -746,13 +788,22 @@ async fn request(
     body: Option<Value>,
     auth: bool,
 ) -> Result<Value, String> {
-    let url = validate_url(&c.server_url)?;
-    let mut req = client()?.request(method, format!("{url}{path}"));
-    if auth {
-        if c.device_id.is_empty() {
-            return Err("请先配对设备".into());
-        }
-        req = req.bearer_auth(secret(&c.device_id)?);
+    let origin = validate_url(&c.server_url)?;
+    let credential = if auth { Some(secret(&c.device_id)?) } else { None };
+    request_with_client(&client()?, &origin, method, path, body, credential.as_deref()).await
+}
+
+async fn request_with_client(
+    http: &reqwest::Client,
+    origin: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    credential: Option<&str>,
+) -> Result<Value, String> {
+    let mut req = http.request(method, format!("{origin}{path}"));
+    if let Some(token) = credential {
+        req = req.bearer_auth(token);
     }
     if let Some(b) = body {
         req = req.json(&b)
@@ -827,6 +878,43 @@ fn status(state: &AppState) -> Result<Status, String> {
 #[tauri::command]
 pub fn sync_status(state: State<'_, AppState>) -> Result<Status, String> {
     status(&state)
+}
+
+fn runtime_status(state: &AppState) -> Result<RuntimeStatus, String> {
+    let config = read_config(state)?;
+    let connected = !config.device_id.is_empty();
+    if !connected {
+        return Ok(RuntimeStatus { enabled: false, connected, pending: false, cursor: 0 });
+    }
+    // Recheck legacy capabilities so data parked for unsupported fields can
+    // resume after a Worker upgrade, even if the remote cursor didn't change.
+    let needs_capabilities = SYNC_CAPABILITIES.lock().map_or(true, |cache| {
+        cache.as_ref().filter(|entry| {
+            entry.server_url == config.server_url && entry.device_id == config.device_id
+        }).is_none_or(|entry| {
+            let capabilities = entry.capabilities;
+            entry.checked_at.elapsed() >= CAPABILITIES_TTL
+                && !(capabilities.course_paths && capabilities.drive_paths && capabilities.ai_routing
+                    && capabilities.semester_archive && capabilities.assignment_trash)
+        })
+    });
+    let conn = state.db.lock().map_err(|_| "数据库繁忙")?;
+    conn.query_row(
+        "SELECT enabled, cursor, baseline_pending != 0 OR EXISTS(SELECT 1 FROM sync_outbox)
+         FROM sync_runtime WHERE id=1",
+        [],
+        |row| Ok(RuntimeStatus {
+            enabled: row.get(0)?,
+            connected,
+            cursor: row.get(1)?,
+            pending: row.get::<_, bool>(2)? || needs_capabilities,
+        }),
+    ).map_err(sql_error)
+}
+
+#[tauri::command]
+pub async fn sync_runtime_status(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
+    runtime_status(&state)
 }
 #[tauri::command]
 pub fn sync_open_service_config_directory(state: State<'_, AppState>) -> Result<(), String> {
@@ -947,7 +1035,10 @@ pub async fn sync_bootstrap(
 fn seed_files(conn: &Connection) -> Result<(), String> {
     let rows = {
         let mut stmt = conn
-            .prepare("SELECT id,path FROM file_assets")
+            .prepare("SELECT f.id,f.path FROM file_assets f LEFT JOIN sync_files s ON s.id=f.id
+                      WHERE s.id IS NULL OR (f.path NOT LIKE 'cloud://%' AND f.path NOT LIKE 'gdrive:%'
+                        AND (s.course_path IS NOT CASE WHEN f.path LIKE 'course://%' THEN f.path END
+                          OR s.drive_path IS NOT CASE WHEN f.path LIKE 'drive://%' THEN f.path END))")
             .map_err(sql_error)?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -955,20 +1046,22 @@ fn seed_files(conn: &Connection) -> Result<(), String> {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?
     };
     for (id, path) in rows {
-        let display_path = if path.starts_with("course://") { path.replace("%5C", "\\").replace("%25", "%") } else { path.clone() };
-        let name = Path::new(&display_path)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "附件".into());
+        let course = path.starts_with("course://").then_some(path.as_str());
+        let drive = path.starts_with("drive://").then_some(path.as_str());
+        let name = if course.is_some() || drive.is_some() {
+            path.rsplit('/').next().unwrap_or("附件").replace("%5C", "\\").replace("%25", "%")
+        } else {
+            Path::new(&path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "附件".into())
+        };
         conn.execute(
-            "INSERT OR IGNORE INTO sync_files(id,name) VALUES(?1,?2)",
-            params![id, name],
+            "INSERT OR IGNORE INTO sync_files(id,name,course_path,drive_path) VALUES(?1,?2,?3,?4)",
+            params![id, name, course, drive],
         )
         .map_err(sql_error)?;
         // An absolute download location may coexist with a remote course reference.
         // Only actual path edits (handled by the identity trigger) may clear it.
-        if path.starts_with("course://") {
-            conn.execute("UPDATE sync_files SET course_path=?2,name=?3 WHERE id=?1 AND (course_path IS NOT ?2 OR name IS NOT ?3)", params![id,path,name]).map_err(sql_error)?;
+        if course.is_some() || drive.is_some() {
+            conn.execute("UPDATE sync_files SET course_path=?2,drive_path=?3,name=?4 WHERE id=?1 AND (course_path IS NOT ?2 OR drive_path IS NOT ?3 OR name IS NOT ?4)", params![id,course,drive,name]).map_err(sql_error)?;
         }
     }
     Ok(())
@@ -1301,13 +1394,23 @@ fn apply_entity(
         return Err("同步实体格式无效".into());
     }
     if kind == "file" {
-        if let Some(reference) = payload.get("course_path").filter(|v| !v.is_null()) {
-            let reference = reference.as_str().ok_or("课程相对引用无效")?;
-            crate::course_paths::validate_reference(reference)?;
-            if payload.get("drive_id").is_some_and(|v| !v.is_null()) { return Err("Drive 引用不能包含课程本机路径".into()); }
+        let course_path = payload.get("course_path").filter(|value| !value.is_null());
+        let drive_path = payload.get("drive_path").filter(|value| !value.is_null());
+        if course_path.is_some() && drive_path.is_some() {
+            return Err("附件不能同时包含两个相对位置".into());
         }
+        let reference = if let Some(value) = course_path {
+            let value = value.as_str().ok_or("课程相对引用无效")?;
+            crate::course_paths::validate_reference(value)?;
+            Some(value)
+        } else if let Some(value) = drive_path {
+            let value = value.as_str().ok_or("Drive 相对引用无效")?;
+            crate::course_paths::validate_drive_reference(value)?;
+            Some(value)
+        } else { None };
         let drive = payload.get("drive_id").and_then(Value::as_str);
         if let Some(drive) = drive {
+            if reference.is_some() { return Err("Drive 云端链接不能包含本机相对路径".into()); }
             crate::drive::validate_id(drive)?;
             if id != format!("gdrive-{drive}") { return Err("Drive 文件标识不一致".into()); }
         }
@@ -1319,9 +1422,9 @@ fn apply_entity(
         // Keep the shared reference in sync_files even when this device needs a placeholder.
         let placeholder = format!("cloud://{id}");
         let mut target = drive.map(|d| format!("gdrive:{d}")).unwrap_or_else(|| {
-            payload.get("course_path").and_then(Value::as_str).unwrap_or(&placeholder).to_owned()
+            reference.unwrap_or(&placeholder).to_owned()
         });
-        if target.starts_with("course://") && conn.query_row(
+        if reference.is_some() && conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM file_assets WHERE path=?1 AND id<>?2)",
             params![target, id], |r| r.get::<_,bool>(0),
         ).map_err(sql_error)? {
@@ -1331,8 +1434,8 @@ fn apply_entity(
             None => {
                 conn.execute("INSERT INTO file_assets(id,path) VALUES(?1,?2)", params![id,target]).map_err(sql_error)?;
             }
-            Some(old) if payload.get("course_path").is_some() && old != target
-                && (old.starts_with("course://") || old.starts_with("cloud://")) => {
+            Some(old) if (payload.get("course_path").is_some() || payload.get("drive_path").is_some()) && old != target
+                && (old.starts_with("course://") || old.starts_with("drive://") || old.starts_with("cloud://")) => {
                 conn.execute("UPDATE file_assets SET path=?2 WHERE id=?1", params![id,target]).map_err(sql_error)?;
                 crate::files::record_file_history(conn, id, "", "", "relocated", &target, &format!("同步更新附件位置，原引用 {old}"))?;
             }
@@ -1372,7 +1475,7 @@ fn apply_entity(
             if !fields.iter().any(|(k, _)| k == col) {
                 let v = match *col {
                     "max_occurrences" | "end_at" | "scheduled_at" | "due_at" | "assignment_id"
-                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" | "course_path" | "trashed_at" => Value::Null,
+                    | "size" | "cloud_version" | "drive_id" | "drive_resource_key" | "course_path" | "drive_path" | "trashed_at" => Value::Null,
                     "sequence_no" | "overridden" | "drive_unavailable" | "archived" => json!(0),
                     "enabled" => json!(true),
                     "status" => json!(if kind == "assignment" {
@@ -1577,9 +1680,11 @@ fn replay_active(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct SyncCapabilities {
     course_paths: bool,
+    drive_paths: bool,
     ai_routing: bool,
     semester_archive: bool,
     assignment_trash: bool,
+    shared_checkpoint: bool,
 }
 
 impl SyncCapabilities {
@@ -1592,9 +1697,11 @@ impl SyncCapabilities {
         let supported = |path| health.pointer(path).and_then(Value::as_bool) == Some(true);
         Some(Self {
             course_paths: supported("/capabilities/course_paths"),
+            drive_paths: supported("/capabilities/drive_paths"),
             ai_routing: supported("/capabilities/ai_provider_fallback"),
             semester_archive: supported("/capabilities/semester_archive"),
             assignment_trash: supported("/capabilities/assignment_trash"),
+            shared_checkpoint: supported("/capabilities/shared_checkpoint"),
         })
     }
 }
@@ -1639,14 +1746,16 @@ async fn sync_capabilities(
     capabilities
 }
 
-fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool) {
+fn prepare_wire_operations(operations: &mut [Operation], course_paths: bool, drive_paths: bool) {
+    if course_paths && drive_paths {
+        return;
+    }
     for operation in operations {
         operation.changes.retain_mut(|change| {
             if change.entity_type == "file" {
                 if let Some(fields) = change.data.as_mut().and_then(Value::as_object_mut) {
-                    // Keep extension metadata in SQLite, outside this client's wire format.
-                    fields.remove("drive_path");
                     if !course_paths { fields.remove("course_path"); }
+                    if !drive_paths { fields.remove("drive_path"); }
                     return !fields.is_empty();
                 }
             }
@@ -1693,22 +1802,26 @@ fn queue_deferred_assignment_trash(conn: &Connection) -> Result<(), String> {
     ).map_err(sql_error)
 }
 
-fn queue_deferred_course_paths(conn: &Connection) -> Result<(), String> {
+fn queue_deferred_paths(conn: &Connection, course_paths: bool, drive_paths: bool) -> Result<(), String> {
     // A legacy server acknowledges the rest of a file operation. Once support
     // is advertised, recover the portable reference from local file metadata.
     conn.execute(
         "INSERT INTO sync_outbox(entity_type,entity_id,data)
-         SELECT 'file', f.id, json_object('course_path',f.course_path)
+         SELECT 'file', f.id, json_object('course_path',f.course_path,'drive_path',f.drive_path)
          FROM sync_files f
          JOIN sync_shadow s ON s.entity_type='file' AND s.entity_id=f.id
          WHERE s.data IS NOT NULL AND f.drive_id IS NULL
-           AND f.course_path IS NOT json_extract(s.data,'$.course_path')
+           AND (f.course_path IS NOT NULL OR f.drive_path IS NOT NULL
+             OR EXISTS(SELECT 1 FROM file_assets a WHERE a.id=f.id AND a.path NOT LIKE 'cloud://%'))
+           AND ((?1 AND f.course_path IS NOT json_extract(s.data,'$.course_path'))
+             OR (?2 AND f.drive_path IS NOT json_extract(s.data,'$.drive_path')))
            AND NOT EXISTS (
              SELECT 1 FROM sync_outbox o WHERE o.entity_type='file' AND o.entity_id=f.id
-             AND (o.data IS NULL OR json_type(o.data,'$.course_path') IS NOT NULL)
+             AND (o.data IS NULL OR json_type(o.data,'$.course_path') IS NOT NULL
+               OR json_type(o.data,'$.drive_path') IS NOT NULL)
            )
          ORDER BY f.id",
-        [],
+        params![course_paths,drive_paths],
     )
     .map_err(sql_error)?;
     Ok(())
@@ -1886,30 +1999,23 @@ where
     }
 }
 
-async fn request_sync_page(
-    state: &AppState,
-    config: &Config,
-    body: Value,
-    limit: &mut usize,
-) -> Result<Response, String> {
-    bounded_sync_page(body, limit, |body| async move {
-        ensure_active(state, config)?;
-        request(config, reqwest::Method::POST, "/api/sync", Some(body), true).await
-    })
-    .await
-}
-
 async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String> {
     ensure_active(state, config)?;
+    // One pool and one Keychain read for the entire round. Dropping the round
+    // drops the pool, including when macOS suspends automatic synchronization.
+    let http = client()?;
+    let token = secret(&config.device_id)?;
     let SyncCapabilities {
         course_paths,
+        drive_paths,
         ai_routing,
         semester_archive,
         assignment_trash,
+        ..
     } = sync_capabilities(
         &SYNC_CAPABILITIES,
         config,
-        request(config, reqwest::Method::GET, "/api/health", None, false),
+        request_with_client(&http, &config.server_url, reqwest::Method::GET, "/api/health", None, None),
     )
     .await;
     let mut page_limit = DEFAULT_PAGE_LIMIT;
@@ -1918,12 +2024,15 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
         let (cursor, operations, baseline_pending, blocked) = {
             let mut conn = state.db.lock().map_err(|_| "数据库繁忙")?;
             let tx = conn.transaction().map_err(sql_error)?;
-            seed_files(&tx)?;
-            if course_paths && round == 0 {
-                queue_deferred_course_paths(&tx)?;
+            if round == 0 {
+                seed_files(&tx)?;
+                if course_paths || drive_paths {
+                    queue_deferred_paths(&tx, course_paths, drive_paths)?;
+                }
             }
             if assignment_trash && round == 0 { queue_deferred_assignment_trash(&tx)?; }
             if semester_archive && round == 0 { queue_deferred_semester_archives(&tx)?; }
+            if assignment_trash && round == 0 { queue_deferred_assignment_trash(&tx)?; }
             let (cursor, phase) = tx
                 .query_row(
                     "SELECT cursor,baseline_pending FROM sync_runtime WHERE id=1",
@@ -1932,7 +2041,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
                 )
                 .map_err(sql_error)?;
             let mut operations = pending_for_wire(&tx, 100, ai_routing)?;
-            prepare_wire_operations(&mut operations, course_paths);
+            prepare_wire_operations(&mut operations, course_paths, drive_paths);
             if !semester_archive { prepare_optional_field_operations(&mut operations, "semester", "archived"); }
             if !assignment_trash { prepare_optional_field_operations(&mut operations, "assignment", "trashed_at"); }
             let mut blocked = None;
@@ -1951,8 +2060,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
         if baseline_pending == 1 {
             // Pause cloud generation before importing any existing occurrence/assignment pair.
             let response = request_sync_page(
-                state,
-                config,
+                state, config, &http, &token,
                 json!({"cursor":cursor,"operations":[],"baseline":"begin"}),
                 &mut page_limit,
             )
@@ -1962,7 +2070,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
         }
         let pull_only = operations.is_empty();
         let body = sync_request_body(cursor, operations)?;
-        let response = request_sync_page(state, config, body, &mut page_limit).await?;
+        let response = request_sync_page(state, config, &http, &token, body, &mut page_limit).await?;
         replay_active(state, config, &response, None)?;
         config.last_synced_at = Some(response.server_time);
         config.error = None;
@@ -1984,8 +2092,7 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
             if !has_pending {
                 if baseline_pending == 2 {
                     let completion = request_sync_page(
-                        state,
-                        config,
+                        state, config, &http, &token,
                         json!({"cursor":response.cursor,"operations":[],"baseline":"complete"}),
                         &mut page_limit,
                     )
@@ -2001,24 +2108,68 @@ async fn sync_rounds(state: &AppState, config: &mut Config) -> Result<(), String
     Err("本轮同步量较大，请再次同步以继续".into())
 }
 
-#[tauri::command]
-pub async fn sync_now(state: State<'_, AppState>) -> Result<Status, String> {
+async fn request_sync_page(
+    state: &AppState,
+    config: &Config,
+    http: &reqwest::Client,
+    token: &str,
+    body: Value,
+    limit: &mut usize,
+) -> Result<Response, String> {
+    bounded_sync_page(body, limit, |body| async move {
+        ensure_active(state, config)?;
+        request_with_client(http, &config.server_url, reqwest::Method::POST, "/api/sync", Some(body), Some(token)).await
+    }).await
+}
+
+async fn run_sync(state: &AppState) -> Result<(), String> {
     if RUNNING.swap(true, Ordering::AcqRel) {
         return Err("同步正在进行".into());
     }
     let _running = Running;
-    let mut config = read_config(&state)?;
-    let result = sync_rounds(&state, &mut config).await;
+    let mut config = read_config(state)?;
+    let result = sync_rounds(state, &mut config).await;
     if let Err(ref error) = result {
         config.error = Some(error.clone());
     }
-    let actual = read_config(&state)?;
+    let actual = read_config(state)?;
     if actual.device_id != config.device_id || actual.server_url != config.server_url {
         return Err("设备连接已改变，已停止本轮同步".into());
     }
-    write_config(&state, &config)?;
-    result?;
+    write_config(state, &config)?;
+    result
+}
+
+#[tauri::command]
+pub async fn sync_now(state: State<'_, AppState>) -> Result<Status, String> {
+    run_sync(&state).await?;
     status(&state)
+}
+
+#[cfg(target_os = "macos")]
+async fn sync_if_visible(
+    mut visibility: tokio::sync::watch::Receiver<bool>,
+    round: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    use futures_util::future::{select, Either};
+    if !*visibility.borrow_and_update() {
+        return Err("自动同步已暂停".into());
+    }
+    // Transactions contain no await points. A cancelled HTTP request may have
+    // reached the service; pending operations keep their original IDs for retry.
+    match select(Box::pin(visibility.changed()), Box::pin(round)).await {
+        Either::Left(_) => Err("自动同步已暂停".into()),
+        Either::Right((result, _)) => result,
+    }
+}
+
+#[tauri::command]
+pub async fn sync_now_automatic(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
+    #[cfg(target_os = "macos")]
+    sync_if_visible(WORKSPACE_VISIBLE.subscribe(), run_sync(&state)).await?;
+    #[cfg(not(target_os = "macos"))]
+    run_sync(&state).await?;
+    runtime_status(&state)
 }
 #[tauri::command]
 pub async fn sync_devices(state: State<'_, AppState>) -> Result<Value, String> {
@@ -2354,6 +2505,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_round_reuses_the_connection_for_health_and_sync() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        tauri::async_runtime::block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let server = tauri::async_runtime::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                for target in ["GET /api/health HTTP/1.1\r\n", "POST /api/sync HTTP/1.1\r\n"] {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    assert_eq!(line, target);
+                    while line != "\r\n" {
+                        line.clear();
+                        assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    }
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
+                }
+            });
+            let http = client().unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                request_with_client(&http, &origin, reqwest::Method::GET, "/api/health", None, None).await.unwrap();
+                request_with_client(&http, &origin, reqwest::Method::POST, "/api/sync", None, None).await.unwrap();
+                server.await.unwrap();
+            }).await.unwrap();
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hiding_cancels_an_in_flight_automatic_request_even_after_a_quick_reopen() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        struct RequestGuard(Arc<AtomicBool>);
+        impl Drop for RequestGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        tauri::async_runtime::block_on(async {
+            let (visibility, visible) = tokio::sync::watch::channel(true);
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let dropped = Arc::new(AtomicBool::new(false));
+            let request = RequestGuard(dropped.clone());
+            let round = tauri::async_runtime::spawn(sync_if_visible(visible, async move {
+                let _request = request;
+                started.send(()).unwrap();
+                std::future::pending().await
+            }));
+            ready.await.unwrap();
+            visibility.send_replace(false);
+            visibility.send_replace(true);
+            let result = tokio::time::timeout(Duration::from_secs(2), round).await.unwrap().unwrap();
+            assert_eq!(result, Err("自动同步已暂停".into()));
+            assert!(dropped.load(Ordering::Relaxed));
+            assert!(sync_if_visible(visibility.subscribe(), async { Ok(()) }).await.is_ok());
+        });
+    }
+
+    #[test]
     fn capabilities_are_cached_only_for_a_valid_response_on_the_current_connection() {
         tauri::async_runtime::block_on(async {
             let cache = Mutex::new(None);
@@ -2365,14 +2576,16 @@ mod tests {
             let health = || async {
                 Ok(json!({
                     "service":"homework-personal-sync","protocol":1,
-                    "capabilities":{"course_paths":true,"ai_provider_fallback":true,"semester_archive":true}
+                    "capabilities":{"course_paths":true,"drive_paths":true,"ai_provider_fallback":true,"semester_archive":true,"assignment_trash":true,"shared_checkpoint":true}
                 }))
             };
             let expected = SyncCapabilities {
                 course_paths: true,
+                drive_paths: true,
                 ai_routing: true,
                 semester_archive: true,
-                assignment_trash: false,
+                assignment_trash: true,
+                shared_checkpoint: true,
             };
             assert_eq!(sync_capabilities(&cache, &config, health()).await, expected);
             assert_eq!(
@@ -2449,13 +2662,13 @@ mod tests {
         let file = remote_file("f", 1, json!({"name":"web.pdf","size":32,"mime":"application/pdf"}));
         replay(&mut conn, &response(vec![file], vec![])).unwrap();
         seed_files(&conn).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn,true,true).unwrap();
         assert!(pending(&conn, 100).unwrap().is_empty());
 
         conn.execute_batch("UPDATE sync_files SET course_path='' WHERE id='f';
             INSERT INTO sync_outbox(entity_type,entity_id,data) VALUES('file','f',json_object('name','kept.pdf','course_path',''))").unwrap();
         migrate(&conn).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn,true,true).unwrap();
         let ops = pending(&conn, 100).unwrap();
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0].changes[0].data, Some(json!({"name":"kept.pdf"})));
@@ -2478,7 +2691,7 @@ mod tests {
         assert_eq!(path(&conn, "remote"), "cloud://remote");
         assert_eq!(path(&conn, "local"), "/private/local.pdf");
         seed_files(&conn).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn,true,true).unwrap();
         assert!(pending(&conn,100).unwrap().is_empty());
     }
 
@@ -2492,7 +2705,7 @@ mod tests {
         locate_download(&tx, "f", "/private/copy.pdf").unwrap();
         tx.commit().unwrap();
         seed_files(&conn).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn,true,true).unwrap();
         assert!(pending(&conn,100).unwrap().is_empty());
         let file: (String,String,String) = conn.query_row("SELECT path,name,course_path FROM file_assets JOIN sync_files USING(id)",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
@@ -2725,9 +2938,7 @@ mod tests {
     fn schema_eleven_preserves_trash_and_avoids_duplicate_location_patches() {
         let mut conn = database();
         conn.execute_batch("PRAGMA user_version=11;
-            ALTER TABLE sync_files ADD COLUMN drive_path TEXT;
-            CREATE TRIGGER sync_file_update_location AFTER UPDATE OF course_path ON sync_files
-            BEGIN INSERT INTO sync_outbox(entity_type,entity_id,data) VALUES('file',NEW.id,'{}'); END;").unwrap();
+").unwrap();
         migrate(&conn).unwrap();
         enable(&conn);
         let stamp = "2026-12-15T01:02:03.000Z";
@@ -2742,7 +2953,7 @@ mod tests {
         conn.execute("UPDATE sync_files SET course_path='course://c/new.pdf' WHERE id='f'", []).unwrap();
         let changes = pending(&conn, 10).unwrap();
         assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].changes[0].data, Some(json!({"course_path":"course://c/new.pdf"})));
+        assert_eq!(changes[0].changes[0].data, Some(json!({"course_path":"course://c/new.pdf","drive_path":null})));
     }
 
     #[test]
@@ -2770,7 +2981,7 @@ mod tests {
         assert!(SyncCapabilities::from_health(&json!({
             "service":"homework-personal-sync","protocol":1,"capabilities":{"course_paths":true}
         })).unwrap().course_paths);
-        prepare_wire_operations(&mut legacy, false);
+        prepare_wire_operations(&mut legacy, false, false);
         assert_eq!(legacy[0].operation_id, queued[0].operation_id);
         let file = legacy[0].changes[0].data.clone().unwrap();
         assert!(file.get("course_path").is_none());
@@ -2786,17 +2997,82 @@ mod tests {
         }], ack)).unwrap();
         assert!(pending(&conn, 100).unwrap().is_empty());
         assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='portable'", [], |r| r.get::<_,String>(0)).unwrap(), reference);
-        queue_deferred_course_paths(&conn).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn, true, false).unwrap();
+        queue_deferred_paths(&conn, true, false).unwrap();
         let mut upgraded = pending(&conn, 100).unwrap();
         assert_eq!(upgraded.len(), 1);
-        prepare_wire_operations(&mut upgraded, true);
+        prepare_wire_operations(&mut upgraded, true, false);
         assert_eq!(upgraded[0].changes[0].data, Some(json!({"course_path":reference})));
         replay(&mut conn, &response(vec![Entity {
             entity_type: "file".into(), entity_id: "portable".into(), data: Some(json!({"course_path":reference})), seq: 2,
         }], vec![upgraded.remove(0).operation_id])).unwrap();
-        queue_deferred_course_paths(&conn).unwrap();
+        queue_deferred_paths(&conn, true, false).unwrap();
         assert!(pending(&conn, 100).unwrap().is_empty());
+
+        // A second ID refers to the file owned by the first ID. The old server
+        // acknowledged metadata, so the shared reference must be backfilled.
+        replay(&mut conn, &response(vec![Entity {
+            entity_type: "file".into(), entity_id: "shared".into(), data: Some(json!({"name":"Notes.pdf"})), seq: 3,
+        }], vec![])).unwrap();
+        conn.execute("UPDATE sync_runtime SET enabled=0 WHERE id=1", []).unwrap();
+        conn.execute("UPDATE sync_files SET course_path=?1 WHERE id='shared'", [reference]).unwrap();
+        enable(&conn);
+        queue_deferred_paths(&conn, true, false).unwrap();
+        let queued = pending(&conn, 100).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].changes[0].entity_id, "shared");
+        assert_eq!(queued[0].changes[0].data.as_ref().unwrap()["course_path"], reference);
+        replay(&mut conn, &response(vec![Entity {
+            entity_type:"file".into(), entity_id:"shared".into(), data:Some(json!({"course_path":reference})), seq:4,
+        }], vec![queued[0].operation_id.clone()])).unwrap();
+        assert_eq!(conn.query_row("SELECT path FROM file_assets WHERE id='shared'", [], |row| row.get::<_,String>(0)).unwrap(), "cloud://shared");
+        assert_eq!(conn.query_row("SELECT course_path FROM sync_files WHERE id='shared'", [], |row| row.get::<_,String>(0)).unwrap(), reference);
+        queue_deferred_paths(&conn, true, false).unwrap();
+        assert!(pending(&conn, 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn drive_desktop_references_rebase_and_wait_for_server_capability() {
+        let mut source = database();
+        enable(&source);
+        source.execute("INSERT INTO settings VALUES(?1,?2)", params![crate::course_paths::DRIVE_ROOT_KEY,r"X:\Google Drive"]).unwrap();
+        let reference = crate::course_paths::stored(&source, r"x:\google drive\My Drive\课程\100%.pdf").unwrap();
+        assert_eq!(reference, "drive://My Drive/课程/100%25.pdf");
+        source.execute("INSERT INTO file_assets VALUES('drive-local',?1)", [&reference]).unwrap();
+        let mut legacy = pending(&source, 100).unwrap();
+        assert_eq!(legacy[0].changes[0].data.as_ref().unwrap()["drive_path"], reference);
+        prepare_wire_operations(&mut legacy, true, false);
+        let metadata = legacy[0].changes[0].data.clone().unwrap();
+        assert_eq!(metadata["name"], "100%.pdf");
+        assert!(metadata.get("drive_path").is_none());
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("Google Drive"));
+        replay(&mut source, &response(vec![Entity {
+            entity_type:"file".into(), entity_id:"drive-local".into(), seq:1, data:Some(metadata.clone()),
+        }], vec![legacy.remove(0).operation_id])).unwrap();
+        queue_deferred_paths(&source, true, true).unwrap();
+        queue_deferred_paths(&source, true, true).unwrap();
+        let mut deferred = pending(&source, 100).unwrap();
+        assert_eq!(deferred.len(), 1);
+        let patch = deferred.remove(0).changes.remove(0).data.unwrap();
+        assert_eq!(patch, json!({"course_path":null,"drive_path":reference}));
+
+        let mut target = database();
+        let root = std::env::temp_dir().join(format!("homeworkbook-drive-root-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("My Drive").join("课程");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("100%.pdf");
+        std::fs::write(&file, b"example").unwrap();
+        target.execute("INSERT INTO settings VALUES(?1,?2)", params![crate::course_paths::DRIVE_ROOT_KEY,root.to_str().unwrap()]).unwrap();
+        replay(&mut target, &response(vec![
+            Entity { entity_type:"file".into(), entity_id:"drive-local".into(), seq:1, data:Some(metadata) },
+            Entity { entity_type:"file".into(), entity_id:"drive-local".into(), seq:2, data:Some(patch) },
+        ], vec![])).unwrap();
+        let path: String = target.query_row("SELECT path FROM file_assets WHERE id='drive-local'", [], |row| row.get(0)).unwrap();
+        assert_eq!(path, reference);
+        assert_eq!(Path::new(&crate::course_paths::resolve(&target, &path).unwrap()), file);
+        assert!(crate::course_paths::resolve(&target, "drive://../escape.pdf").is_err());
+        assert!(pending(&target, 100).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

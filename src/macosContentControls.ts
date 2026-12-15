@@ -65,7 +65,7 @@ export function installMacosContentControls() {
         opaque: element.hasAttribute('data-native-opaque') || undefined,
         disabled: select?.disabled || (element instanceof HTMLButtonElement && element.disabled) || false,
         tint: tint === 'accent' || tint === 'destructive' ? tint : undefined,
-        symbol: symbol === 'plus' || symbol === 'pencil' || symbol === 'trash' || symbol === 'chevron.right' ? symbol : undefined,
+        symbol: symbol === 'plus' || symbol === 'pencil' || symbol === 'trash' || symbol === 'chevron.left' || symbol === 'chevron.right' ? symbol : undefined,
       })
       entries.set(id, element)
     })

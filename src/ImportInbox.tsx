@@ -2,6 +2,7 @@ import { useDialogFocus } from './ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, RefreshCw, X } from 'lucide-react'
 import { service } from './service'
+import { readImportSource } from './importSource'
 import { errorText } from './ui'
 import type { ModuleDescriptor, Snapshot } from './types'
 import type { ApplyImport, CourseChoice, ImportDecision, ImportItem, ImportPreview, RemoteAssignment, RemoteSnapshot } from './importSync'
@@ -50,14 +51,15 @@ export function ImportInbox({ modules, snapshot: appSnapshot, onClose, onSaved }
   useDialogFocus(dialogRef, close)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState('')
-  const load = useCallback(async (id: string) => {
+  const defaultSemester = appSnapshot.semesters[0]?.id || ''
+  const load = useCallback(async (id: string, force = false, known?: RemoteSnapshot) => {
     if (!id) return
     setBusy(true); setError(''); setSaved('')
     try {
-      const result = await service.invokeModule<RemoteSnapshot>(id, 'assignment.sync.snapshot', {})
+      const result = known ?? await readImportSource(id, force)
       const review = await service.previewAssignmentImport(id, result)
       setSource(result); setPreview(review)
-      setCourseChoices(Object.fromEntries(review.courses.map(item => [item.remote.id, { remote_course_id:item.remote.id, course_id:item.local_course_id, semester_id:appSnapshot.semesters[0]?.id || '', new_name:item.remote.name }])))
+      setCourseChoices(Object.fromEntries(review.courses.map(item => [item.remote.id, { remote_course_id:item.remote.id, course_id:item.local_course_id, semester_id:defaultSemester, new_name:item.remote.name }])))
       setDecisions(Object.fromEntries(review.items.map(item => [key(item), {
         remote_course_id:item.remote.course_id, remote_assignment_id:item.remote.id,
         action:item.linked_assignment_id ? 'update' : 'create',
@@ -65,7 +67,7 @@ export function ImportInbox({ modules, snapshot: appSnapshot, onClose, onSaved }
       }])))
     } catch (e) { setError(errorText(e)); setSource(null); setPreview(null) }
     finally { setBusy(false) }
-  }, [appSnapshot.semesters])
+  }, [defaultSemester])
   useEffect(() => { const timer=window.setTimeout(() => void load(moduleId),0); return () => window.clearTimeout(timer) }, [moduleId,load])
   const edit = (id: string, patch: Partial<ImportDecision>) => setDecisions(current => ({...current,[id]:{...current[id],...patch}}))
   const editCourse = (id: string, patch: Partial<CourseChoice>) => setCourseChoices(current => ({...current,[id]:{...current[id],...patch}}))
@@ -84,7 +86,7 @@ export function ImportInbox({ modules, snapshot: appSnapshot, onClose, onSaved }
       const count = await service.applyAssignmentImport(payload)
       writing.current = false; setSaving(false)
       await onSaved()
-      await load(moduleId)
+      await load(moduleId, false, source)
       setSaved(`已处理 ${count} 项作业`)
     } catch(e) {setError(errorText(e))} finally {writing.current = false; setSaving(false); setBusy(false)}
   }
@@ -92,7 +94,7 @@ export function ImportInbox({ modules, snapshot: appSnapshot, onClose, onSaved }
     <aside ref={dialogRef} tabIndex={-1} className="import-inbox" role="dialog" aria-modal="true" aria-labelledby="import-inbox-title">
       <header><div><small>外部来源</small><h2 id="import-inbox-title">导入待审核</h2></div><button className="icon-button glass-control" disabled={saving} onClick={close} aria-label="关闭"><X size={20}/></button></header>
       <div className="import-body" inert={saving || undefined}>
-        <div className="import-toolbar"><label>来源模块<select value={moduleId} onChange={event => setModuleId(event.target.value)}>{modules.map(module => <option key={module.id} value={module.id}>{module.name}</option>)}</select></label><button className="button button-quiet" onClick={() => void load(moduleId)} disabled={busy}><RefreshCw size={16}/>读取最新结果</button></div>
+        <div className="import-toolbar"><label>来源模块<select value={moduleId} disabled={busy} onChange={event => setModuleId(event.target.value)}>{modules.map(module => <option key={module.id} value={module.id}>{module.name}</option>)}</select></label><button className="button button-quiet" onClick={() => void load(moduleId, true)} disabled={busy}><RefreshCw size={16}/>读取最新结果</button></div>
         {busy && <p className="helper-text" role="status">正在处理…</p>}{error && <p className="import-error" role="alert">{error}</p>}{saved && <p className="helper-text" role="status">{saved}</p>}
         {source && <p className="helper-text">最近检查：{new Date(source.checked_at).toLocaleString('zh-CN')} · {source.courses.length} 门课程 · {source.assignments.length} 项已确认作业。作业数据仅在你确认后写入主程序。</p>}
         {source?.warnings.map((warning,index) => <p className="import-warning" key={index}>{warning}</p>)}

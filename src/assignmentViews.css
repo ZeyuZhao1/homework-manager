@@ -51,6 +51,8 @@
 .detail-title-row .detail-title h2 { overflow-wrap: anywhere; }
 .detail-close { flex: none; margin-top: -3px; }
 .detail-body .detail-field > div { min-width: 0; overflow-wrap: anywhere; }
+.detail-deadline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.detail-deadline em { white-space: nowrap; font-style: normal; }
 
 .detail-panel .detail-command-bar { margin: -8px 0 14px; }
 .detail-panel .detail-command-bar .detail-actions { justify-content: flex-start; }
@@ -72,6 +74,41 @@
 .assignment-table-wrap {
   border-radius: 12px;
 }
+.assignment-table[data-single-course] :is(th, td):nth-child(2) { display: none; }
+.task-workspace-list .assignment-table[data-single-course] th:first-child { width: 56%; }
+.detail-deadline h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+.detail-metadata { margin: 0; }
+.detail-metadata .detail-field {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  margin: 0;
+  padding-block: 7px;
+}
+.detail-metadata dt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+.detail-metadata dt svg { flex: none; }
+.detail-metadata dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.detail-panel .detail-attachments {
+  border-top: 1px solid var(--border);
+  margin-top: 16px;
+  padding-top: 16px;
+}
+.detail-panel .detail-attachments .detail-column:last-child { padding-bottom: 0; }
+.detail-panel .detail-notes p { color: var(--text); line-height: 1.6; }
 .detail-panel .file-name-link > span {
   min-width: 0;
   overflow-wrap: anywhere;

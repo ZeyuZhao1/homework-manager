@@ -31,6 +31,11 @@ async function setup(t, configured = true) {
       assert.equal(url.searchParams.get('fields'), 'user(permissionId,displayName,emailAddress)')
       return Response.json(controls.aboutStatus && controls.aboutStatus !== 200 ? { error: controls.aboutError } : controls.aboutData ?? { user: { permissionId: controls.subject, displayName: 'Synthetic account', emailAddress: 'synthetic@example.invalid' } }, { status: controls.aboutStatus ?? 200 })
     }
+    if (url.pathname === '/drive/v3/files') {
+      assert.equal(request.method, 'GET')
+      assert.equal(url.searchParams.has('alt'), false)
+      return Response.json(controls.list(url.searchParams.get('q'), request.headers.get('X-Goog-Drive-Resource-Keys')))
+    }
     if (url.pathname === `/drive/v3/files/${fileId}`) {
       controls.lastResourceKey=request.headers.get('X-Goog-Drive-Resource-Keys')
       if(controls.metadataRedirect)return new Response(null,{status:302,headers:{Location:'https://evil.invalid'}})
@@ -130,6 +135,42 @@ test('Drive rejects hostile URLs, account replacement, redirects and disconnecte
   await f.authed('/api/logout', 'POST')
   await f.finish(revoked)
   assert.equal(f.controls.token, before)
+})
+
+test('Drive folder-relative lookup resolves a unique authorized path without reading contents', async t => {
+  const f = await setup(t)
+  const flow = await f.start('path_access')
+  assert.equal(new URL(flow.authorization_url).searchParams.get('allow_folder_selection'), 'true')
+  assert.equal(new URL(flow.authorization_url).searchParams.get('scope'), scope)
+  await f.finish(flow)
+  assert.deepEqual(await (await f.poll(flow)).json(), { state: 'complete', files: [] })
+  const path = '/api/drive/files/resolve-path'
+  const folder_url = 'https://drive.google.com/drive/u/0/folders/synthetic_folder?resourcekey=folder_key'
+  const lookup = (relative_path, root = folder_url) => f.authed(path, 'POST', { folder_url: root, relative_path })
+  const before = f.controls.calls.length
+  assert.equal((await lookup('../Example.gdoc')).status, 400)
+  assert.equal((await lookup('Example.gdoc', 'https://drive.google.com.invalid/drive/folders/synthetic_folder')).status, 400)
+  assert.equal(f.controls.calls.length, before)
+  const folder = { id: 'synthetic_subfolder', name: "Week '1", resourceKey: 'sub_key' }
+  f.controls.list = (query, key) => {
+    if (query.startsWith("'synthetic_folder'")) {
+      assert.equal(query, "'synthetic_folder' in parents and name = 'Week \\'1' and trashed = false and mimeType = 'application/vnd.google-apps.folder'")
+      assert.equal(key, 'synthetic_folder/folder_key')
+      return { files: [folder] }
+    }
+    assert.equal(query, "'synthetic_subfolder' in parents and name = 'Example.gdoc' and trashed = false and mimeType != 'application/vnd.google-apps.folder'")
+    assert.equal(key, 'synthetic_subfolder/sub_key')
+    return { files: [{ id: fileId, name: 'Example.gdoc', resourceKey: 'file_key' }] }
+  }
+  const result = await lookup("Week '1/Example.gdoc")
+  assert.equal(result.status, 200)
+  assert.equal((await result.json()).file.id, fileId)
+  assert.equal(f.controls.lastResourceKey, `${fileId}/file_key`)
+  f.controls.list = () => ({ files: [] })
+  assert.equal((await lookup('Example.gdoc')).status, 404)
+  f.controls.list = () => ({ files: [{ id: fileId, name: 'Example.gdoc' }, { id: 'another_id', name: 'Example.gdoc' }] })
+  assert.equal((await lookup('Example.gdoc')).status, 409)
+  assert.equal((await (await f.authed('/api/snapshot')).json()).entities.length, 0)
 })
 test('Drive disabled configuration is readable and cannot start authorization', async t => {
   const f = await setup(t, false)

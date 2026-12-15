@@ -33,7 +33,12 @@ export function ReminderSettingsCard() {
     finally { setBusy(false) }
   }
   if (!service.isDesktop) return null
-  return <section className="settings-card">
+  const edited = settings && result && (
+    settings.on_start !== result.settings.on_start ||
+    settings.due_minutes !== result.settings.due_minutes ||
+    settings.show_title !== result.settings.show_title
+  )
+  return <section className="settings-card" data-keep-macos-window={busy || edited ? '' : undefined}>
     <div className="settings-card-title"><div><h2>本机作业提醒</h2><p>在这台设备设置计划开始和交作业前的通知。</p></div><Bell size={20} aria-hidden="true" /></div>
     {settings && result ? <fieldset className="dialog-fields" disabled={busy || result.mode === 'unavailable'}>
       <div className="form-grid">

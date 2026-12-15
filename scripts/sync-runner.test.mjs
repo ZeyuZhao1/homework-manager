@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSyncRunner } from '../src/sync/runner.ts'
 import { createSyncWatch } from '../src/sync/watch.ts'
+import { createDesktopSyncSession } from '../src/sync/desktopSession.ts'
 
 test('disabled and disconnected desktops never make synchronization requests', async () => {
   let requests = 0
@@ -131,4 +132,55 @@ test('a failed later page still announces earlier committed pages', async () => 
   }, () => { refreshes++ })
   await runner.tick()
   assert.equal(refreshes, 1)
+})
+
+const flushJobs = () => new Promise(resolve => setImmediate(resolve))
+
+test('resuming an up-to-date desktop waits for the watch cursor and skips empty HTTP', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let remoteNotice
+  let requests = 0
+  let state = { enabled: true, connected: true, cursor: 5, pending: false }
+  const session = createDesktopSyncSession({
+    status: async () => state,
+    now: async () => { requests++; state = { ...state, pending: false }; return state },
+    watch: notify => { remoteNotice = notify; return () => {} },
+  }, () => {}, () => false)
+  await flushJobs()
+  t.mock.timers.tick(1_000)
+  remoteNotice({ cursor: 5 })
+  await flushJobs()
+  t.mock.timers.tick(1_000)
+  await flushJobs()
+  assert.equal(requests, 0)
+  state = { ...state, pending: true }
+  session.dataChanged()
+  session.dataChanged()
+  t.mock.timers.tick(350)
+  await flushJobs()
+  assert.equal(requests, 1)
+  session.stop()
+  t.mock.timers.tick(900_000)
+  await flushJobs()
+  assert.equal(requests, 1)
+})
+
+test('disabled devices stay idle and a slow or legacy watch falls back to one pull', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const enabled of [false, true]) {
+    let watches = 0
+    let requests = 0
+    const state = { enabled, connected: true, cursor: 8, pending: false }
+    const session = createDesktopSyncSession({
+      status: async () => state,
+      now: async () => { requests++; return state },
+      watch: (_notice, close) => { watches++; close('legacy'); return () => {} },
+    }, () => {}, () => false)
+    await flushJobs()
+    t.mock.timers.tick(1_500)
+    await flushJobs()
+    assert.equal(watches, enabled ? 1 : 0)
+    assert.equal(requests, enabled ? 1 : 0)
+    session.stop()
+  }
 })

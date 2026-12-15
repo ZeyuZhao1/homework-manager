@@ -1,7 +1,9 @@
 import type { SyncStatus } from './protocol'
 
+type Progress = Pick<SyncStatus, 'enabled' | 'connected' | 'cursor'> & { pending: number | boolean }
+
 /** One in-flight round; disabled devices only read their local status. */
-export function createSyncRunner(adapter: { status(): Promise<SyncStatus>; now(): Promise<SyncStatus> }, refreshed: () => void) {
+export function createSyncRunner(adapter: { status(): Promise<Progress>; now(): Promise<Progress> }, refreshed: () => void) {
   let running = false
   let stopped = false
   let followUp: { cursor?: number } | undefined
@@ -14,7 +16,7 @@ export function createSyncRunner(adapter: { status(): Promise<SyncStatus>; now()
     try {
       const status = await adapter.status()
       if (stopped || !status.enabled || !status.connected) return true
-      if (cursor === status.cursor && status.pending === 0) return true
+      if (cursor !== undefined && cursor === status.cursor && !status.pending) return true
       // A later page can fail after an earlier page already updated the local database.
       try {
         const result = await adapter.now()

@@ -17,10 +17,11 @@ export class SyncWatch {
     return new Response(null, { status: 101, webSocket: client })
   }
 
-  publish(previous?: number, baselineChanged = false) {
+  publish(previous?: number, baselineChanged = false, current?: number) {
+    if (current !== undefined && current === previous && !baselineChanged) return
     const clients = this.ctx.getWebSockets()
     if (!clients.length) return
-    const cursor = this.cursor()
+    const cursor = current ?? this.cursor()
     if (cursor === previous && !baselineChanged) return
     const notice: SyncNotice = { cursor, ...(baselineChanged ? { baseline_changed: true } : {}) }
     const message = JSON.stringify(notice)

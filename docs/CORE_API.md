@@ -30,7 +30,7 @@ Vite 开发预览使用 LocalStorage 示例状态。生产网页版通过同源 
 
 `service.updateMacosChrome(state: MacosChromeState): Promise<boolean>` 在 macOS 桌面调用 `update_macos_chrome`，仅允许主窗口更新；非 macOS 或浏览器返回 `false`。状态使用 camelCase：`semesters`、`courses` 为 `{ id, name }` 数组，`semesterId`、`courseId`、`view`、`showPlans`、`showSearch`、`searchReset`、`showAddAssignment`、`canAddAssignment`、`theme` 和 `blocked` 描述当前界面。`assignmentFilter` 提供选中的状态及可用选项，仅在作业列表显示。`tools` 使用 `{ id, name }` 提供当前页面可用的工具菜单项。完整类型以 `src/types.ts` 为准。
 
-原生导航通过 `homeworkbook:macos-chrome-action` 自定义事件返回 `{ action, value }`；React 验证并处理视图、学期、课程、搜索、新增及主题动作。`quick-add-assignment` 表示系统菜单栏的新建作业动作。`set-theme` 接收 `system`、`light` 或 `dark`，用于应用菜单的外观选择。`filter` 和 `tool` 事件使用对应菜单项 ID，React 校验后执行筛选或打开对应入口。`searchReset` 改变时清空原生搜索；搜索事件带上同名字段，React 忽略清空前的迟到事件。输入法组合过程不提交搜索。模态对话框打开时阻断原生导航。接口只同步界面状态，不直接写入数据库或操作学习文件。
+原生导航通过 `homeworkbook:macos-chrome-action` 自定义事件返回 `{ action, value }`；React 验证并处理视图、学期、课程、搜索、新增及主题动作。`quick-add-assignment` 表示系统菜单栏的新建作业动作。`set-theme` 接收 `system`、`light` 或 `dark`，用于应用菜单的外观选择。`filter` 和 `tool` 事件使用对应菜单项 ID，React 校验后执行筛选或打开对应入口。`search-start` 发出时原生搜索框已获得焦点，窄窗口会返回作业列表以展示结果。`searchReset` 改变时清空原生搜索；搜索事件带上同名字段，React 忽略清空前的迟到事件。输入法组合过程不提交搜索。模态对话框打开时阻断原生导航。接口只同步界面状态，不直接写入数据库或操作学习文件。
 
 ### macOS 页面原生控件
 
@@ -38,7 +38,7 @@ Vite 开发预览使用 LocalStorage 示例状态。生产网页版通过同源 
 
 页面控件的 `kind: "menu"` 使用首个选项作为原生下拉菜单的固定标题，其余选项对应命令。切换作业时复用原生控件，可用 `context` 标识当前作业。原生动作回传相同的 `context`，网页忽略来自旧作业的动作。选择器可用 `opaque` 在控件本身的胶囊区域挡住滚动正文。
 
-页面按钮可用 `tint` 指定系统强调色（`accent`）或删除操作的系统红色（`destructive`），用 `symbol` 选择受支持的 SF Symbol（`plus`、`pencil`、`trash`、`chevron.right`）。这些字段只影响原生按钮的外观。macOS 26 及以上用 AppKit 玻璃着色。
+页面按钮可用 `tint` 指定系统强调色（`accent`）或删除操作的系统红色（`destructive`），用 `symbol` 选择受支持的 SF Symbol（`plus`、`pencil`、`trash`、`chevron.left`、`chevron.right`）。这些字段只影响原生按钮的外观。macOS 26 及以上用 AppKit 玻璃着色。
 
 `homeworkbook:macos-chrome-action` 的 `content` 动作携带控件实例与选项。React 校验目标当前可用后，调用已有的筛选、编辑、删除确认或附件流程。
 
@@ -246,6 +246,10 @@ interface ModuleDescriptor {
 课程内文件在数据库保存为 `course://<course_id>/<relative_path>`，`Snapshot.files[].path` 返回按本机课程目录解析后的路径；目录未配置或不可访问时保留引用并标记 `missing=true`。目录外绝对路径与 Drive 引用保持兼容。浏览时保留配置的课程根路径，同时检查规范化路径仍在该目录内。解除绑定时，越界或损坏的符号链接保留为可重新定位的附件记录。`linkFile`、`linkFilesBatch`、`saveCommonFile` 和 `saveAssignmentsBatch` 的相对输入以对应课程目录为基准，接受 `/`、`\`，拒绝含 `..` 的路径和链接逃逸；不使用进程工作目录。
 
 `linkModuleFiles({module_id, owner_type, owner_id, owner_label, paths, role, note, course_id?})` / `link_module_files` 新增可选 `course_id`，模块提交普通相对路径时必须提供，绝对输入仍会自动识别所属课程目录。`relinkFile` 对已有课程相对引用可接收以其课程目录为基准的新相对路径。所有关联与位置变更仍由核心写入历史。
+
+桌面端保存课程的本机文件夹时，会在该目录中查找只属于这门课程且没有相对引用的旧元数据附件。完整扫描后确定唯一文件名匹配（已知文件大小时同时校验），会在同一事务中更新原附件的相对引用并写入 `relocated` 历史。多个附件 ID 可通过相对引用指向已关联的同一份本机文件。共用文件可以打开和打印，改名或撤回改名会报告共用路径冲突，以保留其他附件关联。无法匹配的记录仍可通过 `relinkFile` 手动定位。
+
+Drive 桌面文件使用 `drive://<relative_path>`，由本机 `Settings.drive_desktop_root` 解析。绑定失效时保留引用并标记 `missing=true`。同步的 `drive_path` 与 `course_path` 互斥，设备目录设置不进入同步协议。
 
 ### 4.2 浏览、搜索和打开
 
@@ -509,14 +513,16 @@ try {
 | Tauri 命令 | 参数及行为 |
 | --- | --- |
 | `sync_status` | 读取本地开关、连接、队列、游标、错误、基线数量及 `service_config_path`；从 `services.json` 解析服务，换源后不复用旧授权，不请求网络 |
+| `sync_runtime_status` | 自动运行时只读取 `enabled,connected,pending,cursor`；`pending` 表示有待处理队列、基线阶段或服务兼容性检查 |
 | `sync_open_service_config_directory` | 仅打开固定用户配置目录；配置损坏时仍可用，不接受任意路径，不请求网络 |
 | `sync_pair_start` | `serverUrl,deviceName`，申请短时配对，轮询秘密保存在系统凭据库 |
 | `sync_pair_poll` | 领取配对结果并保存设备凭据，前端不接收 Token |
 | `sync_bootstrap` | `serverUrl,deviceName,bootstrapSecret`，首台设备初始化；Secret 不持久化 |
 | `sync_set_enabled` | `enabled`，首次显式开启采集基线；关闭停止同步请求 |
 | `sync_now` | 推送有序幂等操作、分页拉取、原子回放、确认队列；基线 begin/complete 保护周期迁移 |
+| `sync_now_automatic` | 与手动同步使用同一分页与回放逻辑，返回轻量运行态；macOS 窗口不可见时取消自动操作 |
 | `sync_watch_start` | `id, events`，由已启用同步的桌面原生层打开通知连接；Tauri Channel 发送 `{ type: "notice", cursor }` 或 `{ type: "closed", reason }` |
-| `sync_watch_stop` | `id`，终止对应的通知连接；暂停同步和断开授权也会终止连接 |
+| `sync_watch_stop` | `id`，终止对应的通知连接；暂停同步和断开授权也会终止连接。macOS 主窗口关闭时由原生层兜底停止通知连接 |
 | `sync_devices` | 联网查询授权设备，只有明确操作或已开启同步时调用 |
 | `sync_approve_pair` | `code`，已授权设备批准新设备 |
 | `sync_revoke_device` | `deviceId`，撤销指定设备，释放其待完成基线保护 |
@@ -541,7 +547,9 @@ try {
 | `service.driveRequest(action,payload)` / `drive_request` | 已配对设备显式访问 Drive 状态、授权流程、轮询、链接解析、元数据刷新和断开；暂停同步时仍可用，不触发同步 |
 | `service.registerDriveFiles(files)` / `register_drive_files` | 校验并原子保存 Drive 元数据，返回文件资产 ID；与现有作业/常用文件/周期文件关联共用文件身份 |
 
-`action` 仅允许 `status`、`start`、`poll`、`resolve`、`refresh`、`disconnect`，不能传任意网址或请求路径。读取网页服务时使用已有设备授权；设备凭据不返回前端。
+`driveRequest('resolve_path', { folder_url, relative_path })` 调用 `POST /api/drive/files/resolve-path`。它在已授权文件夹中逐级按名称查找并返回一个 `{ file: DriveFileInfo }`，多义或不可见路径返回错误。授权流程的 `path_access` 选项可让用户选择需要授权的文件和文件夹，保持 Google 逐文件授权。
+
+`action` 仅允许 `status`、`start`、`poll`、`resolve`、`resolve_path`、`refresh`、`disconnect`，不能传任意网址或请求路径。读取网页服务时使用已有设备授权；设备凭据不返回前端。
 
 Drive 引用可通过原有 `linkFile` / `linkFilesBatch` 关联并设置用途、页码、章节、题号；`openFile` 在外部浏览器打开经过校验的 Drive URL。关联不创建云端内容版本，不能用于文件系统改名、定位、上传/下载或 AI 附件读取。名称和可访问状态变化记录 `metadata_refreshed` 历史。
 
@@ -565,3 +573,17 @@ Drive 引用可通过原有 `linkFile` / `linkFilesBatch` 关联并设置用途�
 - `get_cloud_ai_config` 读取已配对云端的服务商状态、首选与备用顺序。Worker 路由为 `GET /api/ai/desktop/config`，由桌面设备 Bearer 授权。客户端只接收配置和凭据可用状态。
 - `analyze_assignment_in_cloud` 接收 `{payload:{text,paths,request_id,provider_ids,confirm_upload,timezone}}`，通过 `POST /api/ai/desktop/analyze` 转发。无附件使用 JSON；附件使用受限 multipart 的 `input` JSON 和重复 `attachments` 文件字段，并要求 `X-AI-Upload-Confirmed: true`。使用同一取消命令，响应仍为待审核草稿。
 - `POST /api/ai/providers/:id/credential/upgrade` 从已授权的同源网页提交 `{kind,base_url}`，核对目标地址后升级旧密文。云端凭据不会进入桌面 API 参数、快照或备份。
+
+
+## 作业回收站与跨设备续做
+
+| TypeScript 调用 | 桌面命令 | 行为 |
+| --- | --- | --- |
+| `saveAssignmentForView(payload, original?)` | `save_assignment_for_view` | 常规保存返回作业和最近字段值；周期作业沿用快照刷新 |
+| `listTrashedAssignments()` | `list_trashed_assignments` | 返回回收站作业摘要 |
+| `trashAssignment(id)` | `trash_assignment` | 标记移入回收站并保留作业与关联 |
+| `restoreTrashedAssignment(id)` | `restore_trashed_assignment` | 清除回收站标记 |
+| `purgeTrashedAssignment(id)` | `purge_trashed_assignment` | 彻底删除回收站中的作业并保留文件审计 |
+| `readSharedCheckpoint(assignmentId)` | `read_shared_checkpoint` | 从已授权的个人云读取可选的位置 |
+| `writeSharedCheckpoint(assignmentId, input)` | `write_shared_checkpoint` | 保存下一步说明、页码与可选逻辑关联标识 |
+| `deleteSharedCheckpoint(assignmentId)` | `delete_shared_checkpoint` | 清除云端副本 |

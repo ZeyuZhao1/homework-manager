@@ -191,6 +191,8 @@ enum ContentSymbol {
     Plus,
     Pencil,
     Trash,
+    #[serde(rename = "chevron.left")]
+    ChevronLeft,
     #[serde(rename = "chevron.right")]
     ChevronRight,
 }
