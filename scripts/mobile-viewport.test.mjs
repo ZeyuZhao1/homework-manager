@@ -18,6 +18,18 @@ function fixture({ width = 390, height = 844, coarse = true } = {}) {
   return {context,visual,root,meta,values,timers,frames,listeners,change,flush,cleanup,scrolls:()=>scrolls}
 }
 test('mobile zoom policy is set before inputs become available',()=>{const f=fixture();assert.match(f.meta.content,/maximum-scale=1/);assert.match(f.meta.content,/user-scalable=no/);f.cleanup()})
+test('keyboard resizing does not rewrite an unchanged viewport policy', () => {
+  for (const coarse of [true, false]) {
+    const f = fixture({ coarse })
+    let writes = 0
+    f.meta.setAttribute = (_, content) => { writes++; f.meta.content = content }
+    f.change({ height: 424 }, true)
+    f.change({ height: 422, offsetTop: 16 }, true)
+    f.change({ height: 844, offsetTop: 0 }, false)
+    assert.equal(writes, 0)
+    f.cleanup()
+  }
+})
 test('keyboard dismissal restores native canvas even while input retains focus',()=>{const f=fixture();f.change({height:400,offsetTop:120},true);assert.equal(f.values.get('--app-viewport-height'),'400px');assert.equal(f.root.dataset.keyboard,'open');f.context.scrollY=120;f.change({height:844,offsetTop:90},true);assert.equal(f.root.dataset.keyboard,'closed');assert.equal(f.values.has('--app-viewport-height'),false);assert.equal(f.values.has('--app-viewport-top'),false);assert.equal(f.scrolls(),1);f.cleanup()})
 test('non-unit zoom cannot freeze the previous keyboard geometry',()=>{const f=fixture();f.change({height:400,offsetTop:100},true);f.change({height:844/1.5,scale:1.5},true);assert.equal(f.root.dataset.keyboard,'closed');assert.equal(f.values.size,0);f.cleanup()})
 test('blur clears stale reduced geometry before delayed native resize',()=>{const f=fixture();f.change({height:400},true);f.change({height:400},false);assert.equal(f.values.size,0);assert.equal(f.root.dataset.keyboard,'closed');f.cleanup()})
@@ -28,3 +40,20 @@ test('resizes-content blur and refocus cannot lose the full-height baseline',()=
 test('scaled keyboard geometry uses visible CSS pixels rather than normalized size',()=>{const f=fixture();f.change({height:400/1.5,scale:1.5,offsetTop:140},true);assert.equal(f.root.dataset.keyboard,'open');assert.equal(f.values.get('--app-viewport-height'),`${400/1.5}px`);assert.equal(f.values.get('--app-viewport-top'),'140px');f.cleanup()})
 test('touch landscape above 780px tracks keyboard and restores native canvas',()=>{const f=fixture({width:844,height:390});f.change({height:220,offsetTop:24},true);assert.equal(f.root.dataset.keyboard,'open');assert.equal(f.values.get('--app-viewport-height'),'220px');assert.equal(f.values.get('--app-viewport-top'),'24px');f.change({height:390,offsetTop:0},true);assert.equal(f.root.dataset.keyboard,'closed');assert.equal(f.values.has('--app-viewport-height'),false);assert.equal(f.values.has('--app-viewport-top'),false);f.cleanup()})
 test('wide fine-pointer viewport does not use mobile keyboard geometry',()=>{const f=fixture({width:844,height:390,coarse:false});f.change({height:220,offsetTop:24},true);assert.equal(f.root.dataset.keyboard,'closed');assert.equal(f.values.size,0);f.cleanup()})
+test('tablet keyboard tracks the visible area even with a desktop layout', () => {
+  const f = fixture({ width: 1366, height: 1024 })
+  f.change({ height: 435 }, true)
+  assert.equal(f.root.dataset.keyboard, 'open')
+  assert.equal(f.values.get('--app-viewport-height'), '435px')
+  assert.equal(f.root.dataset.compactKeyboard, undefined)
+  f.change({ height: 176 }, true)
+  assert.equal(f.root.dataset.compactKeyboard, 'true')
+  f.change({ height: 435 })
+  assert.equal(f.root.dataset.compactKeyboard, undefined)
+  f.change({ height: 176 })
+  f.change({ height: 1024 })
+  assert.equal(f.root.dataset.keyboard, 'closed')
+  assert.equal(f.root.dataset.compactKeyboard, undefined)
+  assert.equal(f.values.size, 0)
+  f.cleanup()
+})

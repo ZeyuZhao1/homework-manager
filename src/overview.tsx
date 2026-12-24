@@ -1,6 +1,7 @@
 import { deadlineZone } from './deadline'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, ListTodo } from 'lucide-react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { ChevronRight, CircleAlert, ListTodo } from 'lucide-react'
+import { moveListFocus } from './listNavigation'
 import { statusLabels } from './types'
 import type { Assignment, Course } from './types'
 import type { AssignmentGroup } from './moduleTypes'
@@ -20,19 +21,18 @@ const CalendarView = lazy(() => import('./extensions/calendar/CalendarView').the
 
 export type OverviewFilter = 'overdue' | 'today' | 'week' | 'done' | 'all'
 
-export function Overview({ assignments, groups, courses, onOpenAssignment, onViewAll, selectedId = '' }: {
+export function Overview({ assignments, groups, courses, now, onOpenAssignment, onViewAll, selectedId = '' }: {
   selectedId?: string
+  now: number
   assignments: Assignment[]
   groups: AssignmentGroup[]
   courses: Course[]
   onOpenAssignment: (id: string, opener?: HTMLElement) => void
-  onOpenGroup: (id: string) => void
   onViewAll: (filter: OverviewFilter) => void
 }) {
   const calendarEnabled = useCalendarEnabled()
   const layout = useTodoLayout()
   const [layoutError, setLayoutError] = useState('')
-  const [now, setNow] = useState(() => Date.now())
   const [tab, setTab] = useState<ActionTab>('items')
   const [visibleCount, setVisibleCount] = useState(50)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -41,10 +41,6 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
     setVisibleCount(50)
     bodyRef.current?.scrollTo({ top: 0 })
   }
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60000)
-    return () => window.clearInterval(timer)
-  }, [])
   const queue = useMemo(() => buildActionQueue(assignments, groups, courses, now), [assignments, groups, courses, now])
   const visible = queue[tab]
   const chooseLayout = (next: 'list' | 'calendar') => { setLayoutError(''); try { setTodoLayout(next) } catch (error) { setLayoutError(error instanceof Error ? error.message : '无法切换视图') } }
@@ -76,9 +72,17 @@ export function Overview({ assignments, groups, courses, onOpenAssignment, onVie
           {tab !== 'items' ? <span role="status">{visible.length} 项</span> : null}
         </div>
         {visible.length ? <div className="overview-queue-list">{visible.slice(0, visibleCount).map(({ assignment, course, series, overdue }) =>
-          <button type="button" aria-current={selectedId === assignment.id || undefined} className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id} onClick={() => onOpenAssignment(assignment.id)}>
+          <button type="button" aria-current={selectedId === assignment.id || undefined} className={`overview-queue-item${selectedId === assignment.id ? ' selected' : ''}`} key={assignment.id}
+            onKeyDown={event => moveListFocus(event, '.overview-queue-list', '.overview-queue-item')}
+            onClick={event => onOpenAssignment(assignment.id, event.currentTarget)}>
             <span className="overview-queue-main"><strong>{assignment.title}</strong><span className="overview-queue-meta">{series?.startsWith(`${course} `) ? series : [course, series].filter(Boolean).join(' · ')}</span></span>
-            <span className="overview-queue-aside"><span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>{formatActionDeadline(assignment.due_at, now, deadlineZone(assignment))}</span><span className={`overview-queue-status is-${assignment.status}`}>{statusLabels[assignment.status]}</span>{overdue ? <span className="overview-queue-status is-overdue">已逾期</span> : null}</span>
+            <span className="overview-queue-aside">
+              <span className={`overview-queue-date${overdue ? ' is-overdue' : ''}`}>
+                {overdue && <><CircleAlert size={14} aria-hidden="true" /><span className="overdue-caption">已逾期</span></>}
+                {formatActionDeadline(assignment.due_at, now, deadlineZone(assignment))}
+              </span>
+              <span className={`status status-${assignment.status}`}>{statusLabels[assignment.status]}</span>
+            </span>
             <ChevronRight className="overview-queue-arrow" size={18} aria-hidden="true" />
           </button>)}</div> : <div className="overview-queue-empty"><ListTodo size={22} aria-hidden="true" /><p>{queueTabs.find(option => option.id === tab)?.empty}</p></div>}
         {visible.length > visibleCount ? <div className="overview-more"><span>已显示 {visibleCount} / {visible.length} 项</span><button className="button button-quiet" onClick={() => setVisibleCount(count => count + 50)}>显示更多</button></div> : null}

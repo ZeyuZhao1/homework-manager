@@ -1,26 +1,20 @@
-.assignment-search-options { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 6px 16px; margin-block: 8px; }
-.assignment-search-row, .assignment-search-date-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.assignment-search-options { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 16px; margin-block: 12px 4px; }
+.assignment-search-row, .assignment-search-date-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .assignment-search-row > select { min-width: 0; max-width: min(100%, 220px); }
-.assignment-search-row > select, .assignment-search-row .button, .assignment-search-dates summary { min-height: 34px; }
+.assignment-search-row .button { min-height: 36px; }
+.assignment-search-row:last-of-type { margin-inline-start: auto; }
 .assignment-search-dates summary {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 13px;
   list-style: none;
-  cursor: pointer;
 }
 .assignment-search-dates summary::-webkit-details-marker { display: none; }
 .assignment-search-dates summary:hover { background: var(--hover); }
 .assignment-search-dates[open] { flex-basis: 100%; }
 .assignment-search-dates[open] summary svg { transform: rotate(180deg); }
 .assignment-search-date-fields { padding: 6px 0; }
-.assignment-search-date-fields label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.assignment-search-date-fields label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 14px; white-space: nowrap; }
 .assignment-search-date-fields .date-time-control { width: 144px; padding-inline: 10px; gap: 6px; }
 .assignment-search-match { grid-column: 1 / -1; display: block; color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
@@ -79,7 +73,7 @@
     padding: 4px;
     border: 0;
     border-radius: 12px;
-    background: var(--surface-2);
+    background: var(--segment-track);
     overflow: visible;
   }
   .app-shell[data-view] .assignment-list-controls .filter-tabs > :is(button, .mobile-filter-more) {
@@ -99,10 +93,10 @@
     font-weight: 500;
   }
   .app-shell[data-view] .assignment-list-controls .filter-tabs > :is(.active, .is-filtered) {
-    background: var(--surface);
-    box-shadow: 0 1px 3px #15253d18;
-    color: var(--blue);
-    font-weight: 650;
+    background: var(--segment-active);
+    box-shadow: var(--segment-shadow);
+    color: var(--text);
+    font-weight: 600;
   }
   .mobile-filter-more:focus-within { outline: 2px solid var(--blue); }
   .mobile-filter-more select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
@@ -112,7 +106,11 @@
   .assignment-search-row > select { flex: 1 1 110px; max-width: 100%; }
   .assignment-search-row .button { margin-inline-start: auto; }
   .assignment-search-dates[open] { min-width: 0; }
+  .app-shell[data-touch-layout] .assignment-list-controls .filter-tabs > :is(button, .mobile-filter-more) { min-height: 44px; }
+  .app-shell[data-view] .assignment-list-controls .mobile-filter-more span { white-space: normal; overflow-wrap: anywhere; }
+  .mobile-filter-more svg { flex: none; }
 }
 @container task-list (max-width: 310px) {
   .mobile-filter-more.is-filtered svg { display: none; }
+  .assignment-search-options > .assignment-search-row:first-child { grid-template-columns: minmax(0, 1fr); }
 }

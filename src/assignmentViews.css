@@ -17,26 +17,27 @@
   .detail-panel .detail-column:first-child { border-top: 0; padding-top: 0; }
 }
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
-  .assignment-table-wrap .assignment-table tbody tr.assignment-row { min-height: 74px; padding: 14px 18px; }
-  .assignment-table-wrap .assignment-table .assignment-row > td:first-child { display: grid; grid-template-columns: minmax(0, 1fr) 104px 16px; grid-template-rows: auto auto; gap: 3px 8px; align-items: start; }
+  .assignment-table-wrap .assignment-table tbody tr.assignment-row { min-height: 74px; padding: 14px; border-color: var(--separator); }
+  .assignment-table-wrap .assignment-table .assignment-row > td:first-child { display: grid; grid-template-columns: minmax(0, 1fr) auto 16px; grid-template-rows: auto auto; gap: 3px 8px; align-items: start; }
   .assignment-table-wrap .assignment-row .table-title, .assignment-table-wrap .assignment-row .recurring-title { grid-column: 1; grid-row: 1; min-height: 0; padding: 0; font-size: 16px; line-height: 22px; }
   .assignment-table-wrap .assignment-row .table-title > span, .assignment-table-wrap .assignment-row .recurring-title strong { display: block; overflow: visible; overflow-wrap: anywhere; font-size: 16px; line-height: 22px; font-weight: 600; }
   .assignment-table-wrap .assignment-row .table-title .assignment-series-label { display: none; }
   .assignment-table-wrap .assignment-mobile-summary { display: contents; }
   .assignment-table-wrap .assignment-card-course { display: block; grid-column: 1; grid-row: 2; min-width: 0; overflow-wrap: anywhere; white-space: normal; font-size: 13px; line-height: 18px; color: var(--muted); }
   .assignment-table-wrap .assignment-card-extra { display: inline; font-size: inherit; }
-  .assignment-table-wrap .assignment-card-meta { display: flex; grid-column: 2; grid-row: 1 / 3; align-self: center; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
-  .assignment-table-wrap .assignment-card-due { font-size: 13px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; }
+  .assignment-table-wrap .assignment-card-meta { display: flex; grid-column: 2; grid-row: 1 / 3; align-self: center; flex-direction: column; align-items: flex-end; text-align: end; gap: 3px; min-width: 0; font-variant-numeric: tabular-nums; }
+  .assignment-table-wrap .assignment-card-due { max-width: 118px; font-size: 13px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; }
   .assignment-table-wrap .assignment-card-state { position: static; }
-  .assignment-table-wrap .assignment-card-state .status, .assignment-table-wrap .assignment-card-state .series-state { font-size: 12px; line-height: 16px; padding: 2px 8px; font-weight: 600; border-radius: 999px; }
+  .assignment-table-wrap .assignment-card-state .status, .assignment-table-wrap .assignment-card-state .series-state { font-size: 12px; line-height: 18px; padding: 3px 9px; font-weight: 600; border-radius: 999px; }
   .assignment-table-wrap .assignment-card-state .status-todo { background: var(--surface-2); }
   .assignment-table-wrap .assignment-row .assignment-card-chevron { display: block; grid-column: 3; grid-row: 1 / 3; align-self: center; color: var(--muted); max-width: 100%; }
   .detail-panel .detail-actions { justify-content: flex-start; }
   .detail-panel .detail-actions .button { min-height: 44px; }
 }
 @media (max-width: 360px) {
-  .assignment-table-wrap .assignment-table tbody tr.assignment-row { padding-inline: 14px; }
-  .assignment-table-wrap .assignment-table .assignment-row > td:first-child { grid-template-columns: minmax(0, 1fr) 98px 14px; gap: 3px 6px; }
+  .assignment-table-wrap .assignment-table tbody tr.assignment-row { padding-inline: 11px; }
+  .assignment-table-wrap .assignment-table .assignment-row > td:first-child { grid-template-columns: minmax(0, 1fr) auto 14px; gap: 3px 6px; }
+  .assignment-table-wrap .assignment-card-due { max-width: 110px; }
 }
 
 .assignment-list-more { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; padding: 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
@@ -72,8 +73,10 @@
   outline-offset: 4px;
 }
 .assignment-table-wrap {
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
 }
+.assignment-table .assignment-row > td:last-child { text-align: end; color: var(--muted); }
+.assignment-table .assignment-row > td:last-child svg { vertical-align: middle; }
 .assignment-table[data-single-course] :is(th, td):nth-child(2) { display: none; }
 .task-workspace-list .assignment-table[data-single-course] th:first-child { width: 56%; }
 .detail-deadline h3 {
@@ -177,6 +180,8 @@
   white-space: normal;
   font-variant-numeric: tabular-nums;
 }
+.assignment-table .date-overdue { display: inline-flex; align-items: center; gap: 4px; }
+.assignment-table .date-overdue svg { flex: none; }
 .assignment-table .assignment-row.selected td:first-child { box-shadow: inset 3px 0 var(--blue); }
 .assignment-table .assignment-title-button > span { text-wrap: pretty; }
 .assignment-table .table-title .assignment-series-label { margin-top: 3px; }

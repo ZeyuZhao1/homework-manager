@@ -16,13 +16,16 @@ export function installMobileViewport() {
   const settling = new Set<number>()
   const isEditing = () => document.activeElement?.matches('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="file"]):not([type="range"]):not([type="color"]), textarea, [contenteditable="true"]')
   const zoomPolicy = () => {
-    if (standalone && touchInput.matches) viewport?.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content')
-    else if (previousViewport != null) viewport?.setAttribute('content', previousViewport)
+    const content = standalone && touchInput.matches
+      ? 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content'
+      : previousViewport
+    if (content != null && viewport?.getAttribute('content') !== content) viewport?.setAttribute('content', content)
   }
   const clearGeometry = () => {
     root.style.removeProperty('--app-viewport-height')
     root.style.removeProperty('--app-viewport-top')
     root.dataset.keyboard = 'closed'
+    delete root.dataset.compactKeyboard
   }
   const measure = () => {
     frame = 0
@@ -42,11 +45,15 @@ export function installMobileViewport() {
     restingHeight = Math.max(restingHeight, innerHeight, root.clientHeight, height)
     const gap = restingHeight - height
     const wasOpen = keyboardOpen
-    keyboardOpen = small.matches && touchInput.matches && editing && gap > (keyboardOpen ? 80 : 120)
+    // A landscape tablet can show the desktop workspace and still have a soft keyboard.
+    keyboardOpen = touchInput.matches && editing && gap > (keyboardOpen ? 80 : 120)
     if (keyboardOpen) {
-      root.style.setProperty('--app-viewport-height', `${visual?.height || innerHeight}px`)
+      const visibleHeight = visual?.height || innerHeight
+      root.style.setProperty('--app-viewport-height', `${visibleHeight}px`)
       root.style.setProperty('--app-viewport-top', `${visual?.offsetTop || 0}px`)
       root.dataset.keyboard = 'open'
+      if (visibleHeight < 300) root.dataset.compactKeyboard = 'true'
+      else delete root.dataset.compactKeyboard
     } else {
       // Native dvh owns the resting canvas. Never retain a sampled keyboard
       // height: iOS may dismiss the keyboard without blurring its input.
@@ -82,7 +89,8 @@ export function installMobileViewport() {
       const extent = vertical ? node.scrollHeight - node.clientHeight : node.scrollWidth - node.clientWidth
       const offset = vertical ? node.scrollTop : node.scrollLeft
       if (extent > 1 && (delta > 0 ? offset > 0 : offset < extent - 1)) return
-      if (style.overscrollBehaviorY === 'contain' || style.overscrollBehaviorY === 'none') break
+      const overscroll = vertical ? style.overscrollBehaviorY : style.overscrollBehaviorX
+      if (overscroll === 'contain' || overscroll === 'none') break
     }
     // Prevent rubber-banding the document or dragging the complete modal at an edge.
     preventGesture(event)

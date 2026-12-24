@@ -62,8 +62,7 @@ html:has(.app-shell[data-view]),body:has(.app-shell[data-view]){overflow:hidden;
 .app-shell[data-view] .file-relations button{min-height:28px;padding:4px 7px;border-radius:6px;font-size:12px;font-weight:400;background:var(--surface-2);border-color:transparent;line-height:18px}
 .app-shell[data-view] .file-page-row details>summary{min-height:34px;font-size:12px}
 .app-shell[data-view] .mobile-add-course{height:34px;min-height:34px;border-radius:8px;font-size:13px}
-.app-shell[data-view] .form-field input:not([type="checkbox"]):not([type="radio"]),.app-shell[data-view] .form-field select{border-radius:9px}
-.app-shell[data-view] .sync-pair-approval input{border-radius:9px}
+.app-shell[data-view] .sync-pair-approval input{border-radius:var(--control-radius)}
 .app-shell[data-view] .button-primary{border-radius:11px;min-height:44px;font-size:14px;padding-inline:17px}
 .mobile-detail-screen .detail-actions>.icon-button{width:40px;height:40px;min-width:40px;min-height:40px}
 }
@@ -75,7 +74,6 @@ html:has(.app-shell[data-view]),body:has(.app-shell[data-view]){overflow:hidden;
 :root[data-standalone="true"] .import-inbox>header{padding-top:calc(18px + var(--app-safe-top,env(safe-area-inset-top,0px)))}
 :root[data-standalone="true"] .drawer-header{padding-top:calc(18px + var(--app-safe-top,env(safe-area-inset-top,0px)))}
 .app-shell[data-view] .button,.app-shell[data-view] .status-select,.app-shell[data-view] .file-transfer-actions .button,.app-shell[data-view] .mobile-add-course{border-radius:999px}
-.app-shell[data-view] .form-field input:not([type="checkbox"]):not([type="radio"]),.app-shell[data-view] .form-field select,.app-shell[data-view] .sync-pair-approval input{border-radius:22px;padding-inline:15px}
 .app-shell[data-view] .search-field,.app-shell[data-view] .assignment-toolbar .search-field,.app-shell[data-view="files"] .file-page-toolbar>.search-field{border-radius:999px}
 .app-shell[data-view] .file-relations button{border-radius:14px;padding-inline:9px}
 .app-shell[data-view] .mobile-more-menu{border-radius:24px}

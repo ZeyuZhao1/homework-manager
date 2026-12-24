@@ -45,17 +45,17 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
   }
   return <div id="assignment-options" role="group" className="assignment-search-options" aria-label="作业搜索条件">
     <div className="assignment-search-row">
-      <select aria-label="搜索学期范围" value={criteria.semester} onChange={event => {
+      <select className="filter-control" data-filtered={criteria.semester === 'all' || undefined} aria-label="搜索学期范围" value={criteria.semester} onChange={event => {
         const semester = event.target.value === 'all' ? 'all' : 'current'
         const course = criteria.course && (semester === 'all' || courses.some(item => item.id === criteria.course && item.semester_id === semesterId)) ? criteria.course : ''
         applyScope({ semester, course })
       }}><option value="current">当前学期</option><option value="all">所有进行中的学期</option></select>
-      <select aria-label="搜索课程范围" value={availableCourses.some(course => course.id === criteria.course) ? criteria.course : ''} onChange={event => applyScope({ course: event.target.value })}>
+      <select className="filter-control" data-filtered={!!criteria.course || undefined} aria-label="搜索课程范围" value={availableCourses.some(course => course.id === criteria.course) ? criteria.course : ''} onChange={event => applyScope({ course: event.target.value })}>
         <option value="">所有课程</option>
         {availableCourses.map(course => <option value={course.id} key={course.id}>{course.name}{criteria.semester === 'all' ? ` · ${semesterNames.get(course.semester_id) || ''}` : ''}</option>)}
       </select>
       <details className="assignment-search-dates">
-        <summary>截止日期{criteria.from || criteria.to ? ' · 已选' : ''}<ChevronDown size={14} aria-hidden="true" /></summary>
+        <summary className="filter-control" data-filtered={!!(criteria.from || criteria.to) || undefined}>截止日期{criteria.from || criteria.to ? ' · 已选' : ''}<ChevronDown size={14} aria-hidden="true" /></summary>
         <div className="assignment-search-date-fields">
           <label>从<DateInput label="起始日期" type="date" value={criteria.from} max={criteria.to || undefined} onChange={from => applyScope({ from })} /></label>
           <label>到<DateInput label="结束日期" type="date" value={criteria.to} min={criteria.from || undefined} onChange={to => applyScope({ to })} /></label>
@@ -65,7 +65,7 @@ export function AssignmentSearchControls({ criteria, courses, semesters, semeste
       </details>
     </div>
     <div className="assignment-search-row">
-      {views.length ? <select aria-label="已保存视图" value={active?.id || ''} onChange={event => {
+      {views.length ? <select className="filter-control" data-filtered={!!active || undefined} aria-label="已保存视图" value={active?.id || ''} onChange={event => {
         const view = views.find(item => item.id === event.target.value)
         if (view) { setChoice(view.id); onApply(view) }
       }}><option value="" disabled>打开已保存视图</option>{views.map(view => <option value={view.id} key={view.id}>{view.name}</option>)}</select> : null}

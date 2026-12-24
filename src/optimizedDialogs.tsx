@@ -1,5 +1,6 @@
 import { deadlineZone, deadlineZoneField, defaultDeadlineZone, validDeadlineZone } from './deadline'
 import { DateTimeField } from './DateTimeField'
+import { moveListFocus } from './listNavigation'
 import { DriveFilePicker } from './drive/DriveControls'
 import { relativeCoursePath, parentCoursePath, coursePickerPath } from './filePaths'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -15,23 +16,37 @@ import { useCourseTemplate } from './courseReuseModel'
 function RecentInput({ label, value, onChange, suggestions, placeholder, multiline = false, initialFocus = false }: { label: string; value: string; onChange: (v: string) => void; suggestions: string[]; placeholder?: string; multiline?: boolean; initialFocus?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
+  const fieldId = useId()
   const listId = useId()
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false) }
-    const escape = (event: KeyboardEvent) => { if (!event.isComposing && event.keyCode !== 229 && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false) } }
     document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape)
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape) }
+    return () => document.removeEventListener('pointerdown', outside)
   }, [open])
-  return <div className="form-field recent-field" ref={root}>
-    <label>{label}</label>
+  return <div className="form-field recent-field" ref={root}
+    onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}
+    onKeyDown={event => {
+      if (!open || event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        root.current?.querySelector<HTMLButtonElement>('.recent-toggle')?.focus()
+      } else if (event.key === 'ArrowDown' && event.target === root.current?.querySelector('.recent-toggle')) {
+        event.preventDefault()
+        root.current?.querySelector<HTMLButtonElement>('[role="option"]')?.focus()
+      }
+    }}>
+    <label htmlFor={fieldId}>{label}</label>
     <div className="recent-control">
-      {multiline ? <textarea rows={2} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} aria-label={label} /> : <input data-initial-focus={initialFocus || undefined} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} aria-label={label} />}
-      {suggestions.length ? <button type="button" className="recent-toggle" onClick={() => setOpen(current => !current)} aria-label={`选择曾用${label}`} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}><ChevronDown size={15} />曾用</button> : null}
+      {multiline ? <textarea id={fieldId} rows={2} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} /> : <input id={fieldId} data-initial-focus={initialFocus || undefined} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} />}
+      {suggestions.length ? <button type="button" className="recent-toggle" onClick={() => setOpen(current => !current)} aria-label={`选择曾用${label}`} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}><ChevronDown size={15} />曾用</button> : null}
     </div>
     {open ? <div className="recent-options" role="listbox" id={listId} aria-label={`曾用${label}`}>
-      {suggestions.map(option => <button type="button" role="option" aria-selected={value === option} key={option} title={option} onClick={() => { onChange(option); setOpen(false) }}>{option}</button>)}
+      {suggestions.map(option => <button type="button" role="option" aria-selected={value === option} key={option} title={option}
+        onKeyDown={event => moveListFocus(event, '.recent-options', '[role="option"]')}
+        onClick={() => { onChange(option); setOpen(false); document.getElementById(fieldId)?.focus() }}>{option}</button>)}
     </div> : null}
   </div>
 }

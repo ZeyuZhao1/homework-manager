@@ -42,40 +42,23 @@
   max-width: 100%;
 }
 
+/* A single filter shape for the assignment, saved view, and file pickers. */
 #root .filter-control:not([data-native-installed]) {
   min-width: 0;
   min-height: 36px;
-  padding-inline: 10px;
+  padding-inline: 12px;
   border: 1px solid var(--border);
-  border-radius: 12px;
-  background-color: var(--surface-2);
+  border-radius: var(--control-radius);
+  background-color: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.35;
+  cursor: pointer;
 }
-#root select.filter-control:not([data-native-installed]) { padding-inline-end: 28px; }
-#root button.filter-control {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  white-space: nowrap;
-  font-weight: 600;
-}
-#root button.date-filter-toggle {
-  justify-content: space-between;
-  gap: 10px;
-  text-align: start;
-}
-#root button.filter-control.save-view-action {
-  color: var(--muted);
-  background: transparent;
-}
-#root button.filter-control.save-view-action:hover { color: var(--text); }
-#root select.filter-control { text-align: start; }
-#root .filter-control > svg { flex: none; }
-#root .filter-control:not(.search-field):hover { background-color: var(--hover); }
+#root select.filter-control:not([data-native-installed]) { padding-inline-end: 30px; }
+#root .filter-control:hover { background-color: var(--hover); }
 #root .filter-control[data-filtered] {
-  border-color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--border));
   background-color: var(--blue-soft);
   color: var(--blue);
 }
@@ -84,67 +67,90 @@
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
-#root .filter-control-icon { flex: none; width: 36px; padding-inline: 0; }
-.file-page-toolbar > select.filter-control { max-width: 220px; }
-.assignment-status-controls { min-width: 0; }
+.file-page-toolbar > select.filter-control { max-width: min(100%, 220px); }
 
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
   #root .filter-control:not([data-native-installed]) { min-height: 44px; }
   #root select.filter-control:not([data-native-installed]) { font-size: 16px; }
-  #root .filter-control-icon { width: 44px; padding-inline: 0; }
   .app-shell[data-touch-layout] .file-page-toolbar > select.filter-control { width: 100%; max-width: none; }
-  .app-shell[data-touch-layout] .assignment-status-controls {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 8px;
-  }
   .app-shell[data-touch-layout] .touch-segments {
     gap: 3px;
     padding: 3px;
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    background: var(--surface-2);
+    border: 1px solid transparent;
+    border-radius: 13px;
+    background: var(--segment-track);
   }
-  .app-shell[data-touch-layout] .filter-tabs.touch-segments { margin: 0; overflow: visible; }
   .app-shell[data-touch-layout] .touch-segments > button {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
     min-height: 44px;
     padding: 4px;
     border: 1px solid transparent;
-    border-radius: 10px;
+    border-radius: 9px;
+    background: transparent;
     font-size: 14px;
-    line-height: 1.25;
+    color: var(--muted);
+    line-height: 1.3;
   }
   .app-shell[data-touch-layout] .touch-segments > button[aria-pressed="true"] {
-    border-color: var(--border);
-    background: var(--surface);
-    color: var(--blue);
-    box-shadow: 0 1px 2px #00000010;
-    font-weight: 650;
+    background: var(--segment-active);
+    color: var(--text);
+    box-shadow: var(--segment-shadow);
+    font-weight: 600;
   }
   #root .mobile-detail-screen .detail-actions {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+    grid-template-columns: minmax(104px, 1.15fr) minmax(0, 1fr) minmax(80px, .9fr);
     align-items: stretch;
     gap: 8px;
   }
+  #root .mobile-detail-screen .detail-actions:has(.status-done) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #root .mobile-detail-screen .detail-actions > .button-primary { grid-area: 1 / 1 / 2 / -1; }
   #root .mobile-detail-screen .detail-actions > :is(select, .button) {
     min-width: 0;
     min-height: 44px;
     max-width: 100%;
     width: 100%;
-    border-radius: 12px;
+    border-radius: var(--control-radius);
   }
-  #root .mobile-detail-screen .detail-actions > select { font-size: 16px; }
-  #root .mobile-detail-screen .detail-actions > .button {
-    padding-inline: 8px;
-    white-space: normal;
-  }
+  #root .mobile-detail-screen .detail-actions > select { padding-inline-start: 10px; font-size: 16px; }
+  #root .mobile-detail-screen .detail-actions > .button { padding-inline: 6px; gap: 5px; white-space: normal; }
 }
-
+@media (max-width: 319px) {
+  #root .mobile-detail-screen .detail-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #root .mobile-detail-screen .detail-actions > .status-select:not(.status-done) { grid-column: 1 / -1; }
+}
+@media (pointer: coarse) {
+  :is(.main-nav, .course-nav, .sidebar-bottom, .workspace-results, .header-actions) > button,
+  .app-shell .filter-tabs > button, .sidebar-section-title .icon-button,
+  .workspace-settings .semester-settings-heading > button, .settings-card .module-toggle,
+  .app-shell .file-page-toolbar .checkbox-label, .file-workspace .file-page-main .file-relation-details > summary,
+  .date-time-clear, .dialog-fields .icon-button, .file-actions .icon-button {
+    min-height: 44px;
+  }
+  .icon-button, .app-shell .search-field .search-clear { min-width: 40px; min-height: 40px; }
+  .app-shell .search-field:has(.search-clear) { padding-inline-end: 2px; }
+  .file-actions { opacity: 1; }
+}
+@media (prefers-contrast: more) {
+  :root { --muted: #343d4c; --border: #88919d; --field-border: #586272; --separator: var(--border); }
+  :root[data-theme="dark"] { --muted: #dedee2; --border: #79797f; --field-border: #a2a2a7; --separator: var(--border); }
+  .app-shell .touch-segments button[aria-pressed="true"] { border-color: currentColor; }
+}
 @media (forced-colors: active) {
+  .app-shell :is(button[aria-pressed="true"], button[aria-current="page"], button[aria-current="true"], .mobile-filter-more.is-filtered),
+  .app-shell .assignment-row.selected td:first-child {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  :is(#root, body) :is(button, a, summary, select, input, textarea):focus-visible,
+  :is(#root, body) :is(.date-time-control, .search-field):focus-within {
+    outline: 2px dashed CanvasText;
+    outline-offset: -2px;
+  }
+  .app-shell :is(.status, .overview-queue-list, .file-page-list) { border: 1px solid CanvasText; }
   :is(#root, body) select:where(:not([multiple], [size], [data-native-installed], .semester-row select, .mobile-semester select, .mobile-filter-more select)) {
     appearance: auto;
     padding-inline-end: 8px;

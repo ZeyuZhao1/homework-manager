@@ -3,7 +3,8 @@ import { deadlineLabel, deadlineTime, deadlineZone } from './deadline'
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import type { ReactNode, KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { ReactNode } from 'react'
+import { moveListFocus } from './listNavigation'
 import { AlertCircle, CheckCircle2, ChevronRight, Clock3, ExternalLink, File, FileText, History, Pencil, Plus, X } from 'lucide-react'
 import { service } from './service'
 import { webSync } from './sync/web'
@@ -112,20 +113,22 @@ export function Modal({ title, onClose, children, footer, wide = false, closeDis
   </div>, document.body)
 }
 
-export function AssignmentMobileSummary({ course, status, due, overdue = false, extra }: { course: string; status: ReactNode; due: string; overdue?: boolean; extra?: ReactNode }) {
-  return <div className="assignment-mobile-summary">{course || extra ? <span className="assignment-card-course">{course}{extra ? <span className="assignment-card-extra">{course ? ' · ' : null}{extra}</span> : null}</span> : null}<div className="assignment-card-meta"><span className={`assignment-card-due ${overdue ? 'date-overdue' : ''}`}>{due}</span><span className="assignment-card-state">{status}</span></div><ChevronRight className="assignment-card-chevron" size={16} aria-hidden="true" /></div>
+function AssignmentDate({ due, overdue }: { due: string; overdue: boolean }) {
+  return <span className={overdue ? 'date-overdue' : undefined}>
+    {overdue && <AlertCircle size={14} role="img" aria-label="已逾期" />}
+    {due}
+  </span>
 }
 
-function moveAssignmentFocus(event: ReactKeyboardEvent<HTMLButtonElement>) {
-  if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-  const { key } = event
-  if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'Home' && key !== 'End') return
-  const list = event.currentTarget.closest('tbody')?.querySelectorAll<HTMLButtonElement>('.assignment-title-button')
-  if (!list?.length) return
-  const current = Array.from(list).indexOf(event.currentTarget)
-  const target = key === 'Home' ? 0 : key === 'End' ? list.length - 1 : current + (key === 'ArrowUp' ? -1 : 1)
-  event.preventDefault()
-  list[target]?.focus()
+export function AssignmentMobileSummary({ course, status, due, overdue = false, extra }: { course: string; status: ReactNode; due: string; overdue?: boolean; extra?: ReactNode }) {
+  return <div className="assignment-mobile-summary">
+    {course || extra ? <span className="assignment-card-course">{course}{extra ? <span className="assignment-card-extra">{course ? ' · ' : null}{extra}</span> : null}</span> : null}
+    <div className="assignment-card-meta">
+      <span className="assignment-card-due"><AssignmentDate due={due} overdue={overdue} /></span>
+      <span className="assignment-card-state">{status}</span>
+    </div>
+    <ChevronRight className="assignment-card-chevron" size={16} aria-hidden="true" />
+  </div>
 }
 
 export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor, groupRows = [], groupLabels = {}, semesters, searchMatches, sortByStart = false, mode = 'assignments', emptyFiltered = false, onResetFilters }: { items: Assignment[]; courses: Course[]; selectedId: string; onSelect: (id: string, opener?: HTMLElement | null) => void; filesFor: (id: string) => number; groupRows?: { id:string; sortAt:string|null; node:ReactNode }[]; groupLabels?: Record<string, string>; semesters?: Map<string, string>; searchMatches?: Map<string, string>; sortByStart?: boolean; mode?: 'assignments' | 'plans'; emptyFiltered?: boolean; onResetFilters?: () => void }) {
@@ -161,7 +164,7 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
       }}>
         <td>
           <button type="button" className="table-title assignment-title-button" aria-current={selected || undefined} aria-label={`打开作业：${item.title}`}
-            onKeyDown={service.isDesktop ? moveAssignmentFocus : undefined}>
+            onKeyDown={event => moveListFocus(event, 'tbody', '.assignment-title-button')}>
             <FileText size={18} strokeWidth={1.8} aria-hidden="true" />
             <span>{item.title}{seriesTitle ? <small className="assignment-series-label" title={`周期作业 · ${seriesTitle}`}>{seriesTitle}</small> : null}</span>
           </button>
@@ -170,7 +173,7 @@ export function AssignmentTable({ items, courses, selectedId, onSelect, filesFor
           <AssignmentMobileSummary course={course} status={status} due={item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '未设截止时间'} overdue={overdue} extra={seriesTitle ? '周期作业' : fileCount ? `${fileCount} 个附件` : undefined} />
         </td>
         <td title={course}>{course}</td>
-        <td><span className={overdue ? 'date-overdue' : ''}>{item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '—'}</span></td>
+        <td><AssignmentDate due={item.due_at ? deadlineLabel(item.due_at, 0, deadlineZone(item), false) : '—'} overdue={overdue} /></td>
         <td>{status}</td>
         <td>{item.submission_label || <span className="muted">—</span>}</td>
         <td>{fileCount ? `${fileCount} 个文件` : <span className="muted">—</span>}</td>

@@ -2,12 +2,17 @@
 .dialog-fields { border:0; margin:0; padding:0; min-width:0; }
 .detail-title,.detail-title>div,.recurring-title>div { min-width:0; }
 .detail-title h2,.detail-notes p,.source-detail p,.helper-text,.inline-error { overflow-wrap:anywhere; }
-@media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
+@media (max-width: 780px), (pointer: coarse) {
   input:not([type="checkbox"]):not([type="radio"]),select,textarea,[contenteditable="true"],
   .source-textarea,.mobile-detail-screen .detail-actions>.status-select { font-size:16px!important; }
   input,textarea { scroll-margin-block:24px; }
+}
+@media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
   .mobile-topbar,.mobile-detail-bar { padding-left:max(16px,env(safe-area-inset-left)); padding-right:max(16px,env(safe-area-inset-right)); }
-  .app-shell[data-view]>.main-content,.mobile-detail-body,.modal-backdrop .modal-body,.drawer-scroll,.drawer-body,.import-body {
+  .app-shell[data-view]>.main-content,.mobile-detail-body,
+  .modal-backdrop :is(.modal-header, .modal-body, .modal-footer),
+  .drawer-header,.drawer-heading,.drawer-scroll,.drawer-body,.drawer-footer,
+  .import-inbox>header,.import-body,.import-inbox>footer {
     padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20px,env(safe-area-inset-right));
   }
   /* Shell already follows visualViewport. Nested screens must not add its
@@ -37,10 +42,28 @@
   :root[data-keyboard="open"] .app-shell[data-view]>.main-content { padding-bottom:20px; }
   :root[data-keyboard="open"] .modal-backdrop .modal-header,
   :root[data-keyboard="open"] .drawer-header,
-  :root[data-keyboard="open"] .drawer-heading { padding-top:10px; padding-bottom:10px; }
+  :root[data-keyboard="open"] .drawer-heading { padding-top:max(6px, var(--mobile-safe-top)); padding-bottom:6px; }
   :root[data-keyboard="open"] .modal-backdrop .modal-footer,
   :root[data-keyboard="open"] .drawer-footer,
-  :root[data-keyboard="open"] .import-inbox>footer { padding-top:10px; padding-bottom:10px; }
+  :root[data-keyboard="open"] .import-inbox>footer { padding-block:6px; }
+  :root[data-keyboard="open"] .modal-body { padding-block: 10px; scroll-padding-block: 6px; }
+  :root[data-keyboard="open"] :is(input, textarea) { scroll-margin-block: 4px; }
+  .modal-backdrop:has(> .modal) { grid-template-rows: minmax(0, 1fr); }
+  @media (max-height: 480px) {
+    .modal-backdrop .modal-header { padding-block: max(6px, var(--mobile-safe-top)) 6px; }
+    .modal-backdrop .modal-body { padding-block: 12px; }
+    .modal-backdrop .modal-footer { padding-block: 8px max(8px, var(--mobile-safe-bottom)); }
+  }
+}
+/* In a very short visual viewport scroll the whole sheet. Fixed bars alone
+   can exceed the available height, especially in the import assistant. */
+:root[data-compact-keyboard] :is(.modal, .recurring-drawer, .file-drawer, .ai-drawer, .import-inbox) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+:root[data-compact-keyboard] :is(.modal-body, .drawer-body, .drawer-scroll, .import-body) {
+  flex: none;
+  overflow: visible;
 }
 @media(prefers-reduced-transparency:reduce) {
   .mobile-more-menu,.file-context-menu,.modal,.ai-drawer { background:var(--surface); backdrop-filter:none; -webkit-backdrop-filter:none; }

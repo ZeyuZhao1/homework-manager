@@ -134,8 +134,8 @@ export function FilesPage({ snapshot, onRelink, onOpenAssignment, onUndo, onBatc
           event.currentTarget.parentElement?.querySelector('input')?.focus()
         }}><X size={15} aria-hidden="true" /></button> : null}
       </div>
-      <select data-native-control="file-type" aria-label="按文件类型筛选" value={typeFilter} onChange={event => { setTypeFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="image">图片</option><option value="other">其他</option></select>
-      <select data-native-control="file-course" aria-label="按课程筛选" value={courseFilter} onChange={event => { setCourseFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部课程</option>{snapshot.courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
+      <select className="filter-control" data-filtered={!!typeFilter || undefined} data-native-control="file-type" aria-label="按文件类型筛选" value={typeFilter} onChange={event => { setTypeFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="image">图片</option><option value="other">其他</option></select>
+      <select className="filter-control" data-filtered={!!courseFilter || undefined} data-native-control="file-course" aria-label="按课程筛选" value={courseFilter} onChange={event => { setCourseFilter(event.target.value); setLimit(fileBatchSize) }}><option value="">全部课程</option>{snapshot.courses.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}</select>
       <label className="checkbox-label"><input type="checkbox" checked={missingOnly} onChange={event => { setMissingOnly(event.target.checked); setLimit(fileBatchSize) }} />仅显示失效链接</label>
       {repairable.length ? <button className="button button-quiet" type="button" onClick={() => setRepairIds(repairable)}><Link2 size={16} aria-hidden="true" />批量修复（{repairable.length}）</button> : null}
     </div>

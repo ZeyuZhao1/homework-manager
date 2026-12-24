@@ -89,7 +89,7 @@ pnpm dev
 | --- | --- |
 | `pnpm dev` | 启动 Vite 浏览器预览 |
 | `pnpm build` | TypeScript project build 后生成 Vite 生产资源 |
-| `pnpm test` | 路径与多平台发布脚本的 Node 测试 |
+| `pnpm test` | 运行 `scripts/*.test.mjs`，覆盖列表键盘导航、移动视口、作业与同步逻辑、路径和发布脚本等 |
 | `pnpm lint` | 使用 oxlint 检查 `src`、`modules` 和 `vite.config.ts` |
 | `pnpm preview` | 预览已经生成的 `dist` |
 | `pnpm desktop:dev` | 启动 Tauri 桌面开发模式 |

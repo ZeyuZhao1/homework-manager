@@ -10,10 +10,21 @@
 @container(max-width:600px){.calendar-layout{grid-template-columns:minmax(0,1fr);gap:20px}.calendar-agenda{border-left:0;border-top:1px solid var(--border);padding:16px 0 0}}
 
 .calendar-day{width:44px;max-width:100%;justify-self:center}
-.calendar-heading h2{font-size:16px}
-
 .app-shell[data-native-chrome] .calendar-view { margin-top: 0; border-radius: var(--workspace-radius); }
-.calendar-heading h2 { font-variant-numeric: tabular-nums; }
-.calendar-day.is-selected { border-color: var(--blue); color: #fff; background: #155bc3; }
+.calendar-heading { flex-wrap: wrap; gap: 8px; }
+.calendar-heading h2 { font-size: 16px; font-variant-numeric: tabular-nums; }
+.calendar-controls { margin-inline-start: auto; }
+.calendar-controls button { white-space: nowrap; }
+.calendar-day.is-selected { border-color: var(--accent-fill); color: #fff; background: var(--accent-fill); }
+@media (pointer: coarse) {
+  .calendar-controls button, .calendar-day, .calendar-undated, .calendar-more { min-height: 44px; }
+  .calendar-controls button:first-child, .calendar-controls button:last-child { width: 44px; }
+}
+@container (max-width: 285px) {
+  .calendar-controls { gap: 3px; }
+  .calendar-controls button { padding-inline: 8px; font-size: 14px; }
+  .calendar-heading h2 { font-size: 15px; }
+  .calendar-day { padding-inline: 0; }
+}
 .calendar-agenda-item:focus-visible,
 .calendar-day:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }

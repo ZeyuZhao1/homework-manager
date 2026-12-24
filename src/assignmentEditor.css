@@ -21,11 +21,11 @@
 
 /* Paint the value ourselves; the native control remains a full-size picker target. */
 .date-time-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.date-time-control { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; height: 38px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: 6px; background: var(--field-bg); font-size: 13px; font-weight: 400; overflow: hidden; }
+.date-time-control { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; height: 38px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: var(--control-radius); background: var(--field-bg); font-size: 13px; font-weight: 400; overflow: hidden; }
 .date-time-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
 .date-time-control>svg { flex: none; color: var(--muted); }
 .date-time-control.is-empty { color: var(--placeholder); }
-.date-time-control:focus-within { border-color: var(--blue); outline: 2px solid var(--blue); outline-offset: 2px; }
+.date-time-control:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
 :is(.date-time-control, .form-field .date-time-control) > input { position: absolute; inset: 0; display: block; width: 100%; height: 100%; min-width: 0; max-width: 100%; margin: 0; padding: 0; border: 0; opacity: 0; cursor: pointer; -webkit-appearance: none; appearance: none; }
 .date-time-clear { display: inline-flex; align-items: center; gap: 4px; align-self: flex-end; border: 0; background: transparent; color: var(--muted); padding: 0; min-height: 24px; font-size: 12px; font-weight: 400; }
 
@@ -53,11 +53,18 @@
 
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
   .date-time-field { gap: 8px; }
-  .date-time-control { height: 44px; border-radius: 22px; padding-inline: 15px; font-size: 16px; }
+  .date-time-control { height: 44px; font-size: 16px; }
   .date-time-value { line-height: 22px; }
   .assignment-editor .form-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 20px;
+  }
+
+  @media (min-width: 640px) {
+    .assignment-editor .form-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px 20px;
+    }
   }
 
   .assignment-editor .form-field {

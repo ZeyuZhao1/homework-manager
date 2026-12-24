@@ -3,7 +3,7 @@
 .file-relation-details { margin-top:7px; color:var(--muted); font-size:12px; }
 .file-relation-details > summary { display:flex; align-items:center; gap:8px; min-height:32px; width:fit-content; max-width:100%; cursor:pointer; list-style:none; border-radius:5px; }
 .file-relation-details > summary::-webkit-details-marker { display:none; }
-.file-relation-details > summary > svg { flex:none; transition:transform .15s ease; }
+.file-relation-details > summary > svg { flex:none; margin-inline-end:4px; transition:transform .15s ease; }
 .file-relation-details[open] > summary > svg { transform:rotate(180deg); }
 .file-relation-summary-text { display:flex; flex-wrap:wrap; gap:3px 10px; line-height:1.65; min-width:0; }
 .file-relation-summary-text > span { overflow-wrap:anywhere; }

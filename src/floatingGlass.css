@@ -47,7 +47,6 @@
   :is(#root, body) .mobile-detail-bar { min-height: calc(68px + var(--mobile-safe-top)); background: transparent; border: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   :is(#root, body) .mobile-detail-bar .glass-control { width: 48px; height: 48px; padding: 0; }
   :is(#root, body) .mobile-detail-bar > span { max-width: calc(100% - 160px); text-align: center; }
-  :is(#root, body) :is(.modal-header, .drawer-header, .drawer-heading, .import-inbox > header) .glass-control { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   :is(#root, body) .glass-control { transition: none; }
@@ -59,15 +58,35 @@
 
 /* Keep creation distinct from secondary actions in the same header. */
 #root .page-header .glass-control-accent {
-  background: #155bc3;
+  background: var(--accent-fill);
   color: white;
   border-color: transparent;
-  box-shadow: 0 2px 6px #145bbf24;
+  box-shadow: 0 1px 3px #0c40921a;
 }
-#root .page-header .glass-control-accent:hover:not(:disabled) { background: #104da7; }
+#root .page-header .glass-control-accent:hover:not(:disabled) { background: var(--accent-hover); }
 #root .page-header .desktop-actions .glass-control-pill {
   min-height: 40px;
   padding: 8px 16px;
-  border-radius: 10px;
+  border-radius: var(--control-radius);
 }
 #root .page-header .desktop-actions .glass-control-pill > svg { width: 18px; height: 18px; }
+
+/* The header is opaque. Keep the close control quiet even over a blurred scrim. */
+:is(#root, body) :is(.modal-header, .drawer-header, .drawer-heading, .import-inbox > header) .glass-control {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  background: var(--surface-2);
+  color: var(--muted);
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:is(#root, body) :is(.modal-header, .drawer-header, .drawer-heading, .import-inbox > header) .glass-control svg { width: 19px; height: 19px; }
+@media (pointer: coarse), (max-width: 780px) {
+  :is(#root, body) :is(.modal-header, .drawer-header, .drawer-heading, .import-inbox > header) .glass-control {
+    width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+  }
+}
