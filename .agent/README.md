@@ -34,7 +34,7 @@
 ## 2. 项目现状
 
 - 产品名：作业簿（Homework Manager）；
-- 当前发布版本：`0.7.6`；更新记录见 CHANGELOG；
+- 源码版本见 [package.json](../package.json)，发布版本见[更新日志](../CHANGELOG.md)；
 - 核心构建平台：Windows x64/ARM64、macOS ARM64、Linux x64/ARM64（实机验证范围见平台文档）；
 - 前端：React 19、TypeScript、Vite；
 - 桌面框架：Tauri 2；
@@ -62,7 +62,7 @@
 | 改 AI 提取 | `modules/assignment-import/` | 凭据、提供商差异、附件隐私、提示词迁移、审核边界 |
 | 改备份/恢复 | `src-tauri/src/db.rs` | integrity check、user_version、WAL、模块表初始化 |
 | 改构建或发布 | `package.json`, `src-tauri/*`, `.github/workflows/*` | 多处版本同步、Windows runner、资产名、哈希 |
-| 只改文档 | `README.md`, `docs/`, `MODULES.md` | 必须对照实际代码，不猜测行为 |
+| 只改文档 | `README.md`, `docs/USER_GUIDE.md`, `docs/`, `MODULES.md` | 必须对照实际代码，不猜测行为 |
 
 ## 4. Agent 的默认工作方式
 

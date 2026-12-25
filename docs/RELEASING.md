@@ -11,7 +11,9 @@
 - `src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock`；
 - `modules/assignment-import/module.json`；
 - `modules/recurring-assignments/module.json`；
-- README 的当前版本与示例、CHANGELOG。
+- CHANGELOG 和文档中对应的源码版本示例。
+
+[项目首页](../README.md)的下载表指向已发布的安装包。新 Release 的附件可用后再更新下载表、校验清单和[哈希示例](../SECURITY.md#发布文件验证)，同步移除已发布功能的分支限定说明。
 
 平台 Tauri 配置只覆盖平台差异，不重复声明应用版本。标签必须采用 `vMAJOR.MINOR.PATCH`，与应用版本一致。
 
@@ -34,13 +36,22 @@ node node_modules/@tauri-apps/cli/tauri.js build -- --locked
 
 ## 2. 创建新版本
 
-仅在用户明确授权提交、推送与发布后执行。例如未来发布 `0.7.1`：
+仅在用户明确授权提交、推送与发布后执行。先逐项暂存并检查本次发布的文件。下面的命令从 `package.json` 读取待发布版本，如果本地已有同名标签就停止。
 
 ```bash
-git add <本次发布文件>
-git commit -m "Release v0.7.1"
-git tag -a v0.7.1 -m "Release v0.7.1"
-git push --atomic origin HEAD:main refs/tags/v0.7.1
+(
+  set -e
+  version=$(node -p "require('./package.json').version")
+  tag="v$version"
+  if git show-ref --verify --quiet "refs/tags/$tag"; then
+    echo "标签 $tag 已存在"
+    exit 1
+  fi
+  git diff --cached --check
+  git commit -m "Release $tag"
+  git tag -a "$tag" -m "Release $tag"
+  git push --atomic origin HEAD:main "refs/tags/$tag"
+)
 ```
 
 推送标签后：
@@ -75,17 +86,17 @@ SHA256SUMS.txt
 
 `prepare-release-assets.mjs` 要求架构匹配、各平台只有一份预期安装包；聚合步骤拒绝缺失、多余、空文件或其他版本的资产。清单格式为 `<小写 SHA-256>  <文件名>`，按文件名排序。
 
-macOS 当前使用 ad-hoc 签名，未配置 Developer ID 或 Apple 公证，不应把它描述为已公证安装包。Windows 安装包也未配置发行证书。签名和公证需要额外配置凭据，本轮不会索取或伪造这些信息。
+macOS 当前使用 ad-hoc 签名，未配置 Developer ID 或 Apple 公证，不应把它描述为已公证安装包。Windows 安装包也未配置发行证书。配置发行签名或公证时，所需凭据应留在仓库外。
 
 ## 4. 发布后验证
 
-确认 workflow 为 success，五个平台使用同一目标 SHA，Release 不是 draft/prerelease，十项资产完整且非空。下载后验证校验清单：
+确认 workflow 为 success，五个平台使用同一目标 SHA，Release 不是 draft/prerelease，十项资产完整且非空。将九份文件和同一版本的 `SHA256SUMS.txt` 放在一个目录中，进入该目录校验全部文件。
 
 ```bash
 sha256sum -c SHA256SUMS.txt
 ```
 
-macOS 可使用 `shasum -a 256 <文件>`，Windows 使用 `Get-FileHash <文件> -Algorithm SHA256`，与清单逐项比较。
+macOS 可使用 `shasum -a 256 -c SHA256SUMS.txt`。仅核对一份文件时，请参考[单文件校验示例](../SECURITY.md#发布文件验证)。更新首页后，核对下载表中九个安装文件和校验清单的链接均指向同一 Release，并与 `scripts/desktop-targets.mjs` 生成的名称一致。
 
 Windows 需核对简体中文 NSIS 安装与卸载界面。安装烟雾测试至少覆盖：新建与编辑作业、关联临时材料、打开文件和目录、重命名及撤回、AI 密钥保存后重启读取、粘贴截图、周期作业、导出/恢复数据库，以及窗口控制。Linux 应验证 X11 和 Wayland，macOS 验证原生窗口、侧栏、工具栏、搜索和模态对话框期间的导航阻断，并分别在 macOS 26+ 与受支持的旧系统检查外观和交互。macOS 构建使用 26 或更新 SDK，CI 使用 `macos-26` ARM64；最低运行版本为 macOS 11。跨系统恢复后原文件绝对路径通常失效，需要重新定位；数据库备份不包含凭据或实际文件。
 
@@ -96,7 +107,7 @@ Windows 需核对简体中文 NSIS 安装与卸载界面。安装烟雾测试至
 仅当源码标签正确、失败原因是 runner/下载/上传的暂时故障时，允许重新构建同一不可变标签：
 
 ```bash
-gh workflow run release.yml --ref v0.7.1 -f release_tag=v0.7.1
+gh workflow run release.yml --ref "${RELEASE_TAG:?请指定已有的发布标签}" -f release_tag="$RELEASE_TAG"
 ```
 
 执行 workflow 的 ref 与输入标签必须相同。旧标签仍使用其提交中的旧 workflow，不应把本轮多平台脚本强行用于缺少这些脚本的旧版本。上传失败可能留下不完整 Release，此时先标记为预发布并调查，不能把构建阶段的完整性门禁描述为 GitHub 多文件上传的原子事务。

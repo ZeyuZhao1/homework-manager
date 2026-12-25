@@ -304,7 +304,7 @@ interface RenamePreview {
 | `renameFile(linkId, naming, expected)` | `rename_file` | 改名记录 ID | `expected` 为已确认的完整 `RenamePreview`。重新计算并比对后执行排他改名，事务更新路径与历史 |
 | `undoRename(id)` | `undo_rename` | `void` | 仅撤回该文件最新有效改名；检查当前路径、原名占用及文件签名 |
 
-允许的命名模板占位符在 [README.md](../README.md#4-文档定位统一命名与撤回) 中列出。未知花括号占位符会导致预览失败。
+允许的命名模板占位符在 [用户手册的命名模板表](USER_GUIDE.md#统一命名与撤回) 中列出。未知花括号占位符会导致预览失败。
 
 ## 5. 数据库维护接口
 

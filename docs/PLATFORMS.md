@@ -1,8 +1,24 @@
 # 桌面平台与原生构建
 
+[项目首页](../README.md) · [用户手册](USER_GUIDE.md) · [下载最新版](https://github.com/ZeyuZhao1/homework-manager/releases/latest)
+
+## 安装桌面版
+
+在 GitHub Release 的 **Assets** 中按系统和处理器选择一个安装文件，另下载 `SHA256SUMS.txt` [核对文件](../SECURITY.md#发布文件验证)。`Source code` 是源码压缩包。升级前可先[导出备份](USER_GUIDE.md#备份与迁移)，并单独保存学习文件。
+
+| 系统 | 如何判断架构 | 如何安装 |
+| --- | --- | --- |
+| macOS | 「关于本机」显示 Apple 芯片时选 `macos-arm64.dmg`。目前没有 Intel 版 | 打开 DMG，将「作业簿」拖到「应用程序」，推出镜像后从「应用程序」启动 |
+| Windows | 在「设置 → 系统 → 系统信息」查看系统类型。x64 处理器选 `windows-x64`，ARM 处理器选 `windows-arm64` | 运行 `installer.exe` 结尾的文件，按中文安装向导操作。也可直接运行 `portable.exe` 结尾的便携版，两种版本共享当前用户的数据目录 |
+| Linux | 运行 `uname -m`，`x86_64` 对应 `linux-x64`，`aarch64` 对应 `linux-arm64` | Debian 系发行版可用包管理器安装 `.deb`。使用 `.AppImage` 时先在文件属性中允许作为程序执行，再启动 |
+
+第一次打开后，可直接[添加课程和作业](USER_GUIDE.md#添加课程和作业)。如果需要手机访问，另行[部署并连接个人云](SYNC.md#初次连接与设备授权)。
+
+## 原生构建目标
+
 平台适配覆盖核心作业管理、周期作业、文件关联/浏览/重命名、备份恢复、AI 导入、粘贴图片及内置系统打印。外部打印模块、学校客户端及依赖 PowerShell 的模块仍需独立适配；外部原生模块需要匹配当前操作系统和 CPU 架构。
 
-系统打印通过 Tauri/Wry 使用 Windows WebView2、macOS `NSPrintOperation`（macOS 11+）及 Linux WebKitGTK `PrintOperation` 的打印对话框。打印机及参数由系统负责；Linux 需要图形会话及系统中可用的打印服务/队列。支持格式及文档大小限制见 [文件操作说明](../README.md)。跨平台 API 接入不代表所有原生对话框与真实打印已实机验证。
+系统打印通过 Tauri/Wry 使用 Windows WebView2、macOS `NSPrintOperation`（macOS 11+）及 Linux WebKitGTK `PrintOperation` 的打印对话框。打印机及参数由系统负责；Linux 需要图形会话及系统中可用的打印服务/队列。支持格式及文档大小限制见 [打印说明](USER_GUIDE.md#打印)。跨平台 API 接入不代表所有原生对话框与真实打印已实机验证。
 
 这里描述的是源码及 workflow 的构建目标，不代表尚未运行的 GitHub 构建或各平台图形界面已经通过实机验证。已发布版本的实际支持范围以其 Release 资产为准。
 
@@ -33,7 +49,7 @@
 | macOS | `~/Library/Application Support/app.homeworkbook.local` | macOS Keychain |
 | Linux | `${XDG_DATA_HOME:-~/.local/share}/app.homeworkbook.local` | Secret Service（如 GNOME Keyring 或兼容的 KWallet） |
 
-`homework.db`、`modules/` 和粘贴图片均相对于该目录保存。跨系统恢复数据库不会迁移原文件，也不会重写旧绝对路径；需要复制材料并重新定位文件。密钥不进入数据库备份，在另一台设备上需重新配置。
+`homework.db`、`modules/` 和粘贴图片均相对于该目录保存。跨系统恢复数据库时，请另行迁移学习文件，并为每门课程重新指定本机目录。课程目录内的相对引用可随目录恢复，目录外的绝对路径和单独移动的文件可能需要[批量修复](USER_GUIDE.md#备份与迁移)。密钥不进入数据库备份，在另一台设备上需重新配置。
 
 客户端服务地址位于同目录的 `services.json`，独立于程序安装位置；正常安装更新不覆盖已有文件。`sync-device.json` 记录设备身份及授权所绑定的服务，Token 仍留在上表的凭据库。跨设备复制服务文件不复制授权；详见[客户端服务配置](SERVICE_CONFIG.md)。
 
@@ -74,17 +90,17 @@ CI 的 Linux 任务在独立 `dbus-run-session` 内启动并解锁 GNOME Keyring
 
 ## GitHub Actions 打包分发
 
-- `ci.yml` 在 PR、main 推送或手动运行时调用 `build-desktop.yml`，执行全部五个平台的原生测试、凭据往返测试、打包及架构检查，上传 14 天有效的 Actions artifacts。
+- [Validate](../.github/workflows/ci.yml) 在 PR 和 main 推送时调用 `build-desktop.yml`，执行五个平台的原生测试、凭据往返测试、打包和架构检查，上传 14 天有效的 Actions artifacts。手动运行可选择 `macos_only`，只验证 macOS ARM64。
 - `release.yml` 在推送版本标签时调用同一个构建 workflow。解析并固定一个源码 SHA，所有平台检出同一提交；标签版本与项目版本必须一致。
 - 只有五个平台全部成功，发布任务才合并九项资产、验证文件非空和清单完整、生成统一 `SHA256SUMS.txt`，随后创建同一个 GitHub Release。任何平台失败不会先发布部分平台。
 - 当前 workflow 不需要 Apple 开发者账号或签名密钥，但 macOS 包仅为 ad-hoc 签名。CI 编译、单元测试和凭据测试通过仍不能替代安装、文件对话框、剪贴板、窗口及桌面环境的实机烟雾测试。
 
 原生 runner 以 GitHub 官方提供的架构为准；仓库/组织需要具备所选 ARM runner 的使用权限。矩阵未使用 QEMU 或 Rosetta 来伪装原生测试。
 
-## 本轮本地验证记录（2026-10-27）
+## 历史验证记录（2026-10-27）
 
 在 Debian 13 x64 云环境中通过了前端 lint/build（保留 21 条现有 lint warning）、7 项 Node 路径/发布测试、45 项常规 Rust 测试，以及独立 D-Bus / GNOME Keyring 会话中的真实凭据往返测试。Linux x64 调试版二进制、合法 DEB 元数据和 AppImage 打包已验证；这些调试产物不是基于 Ubuntu 24.04 构建的正式发行包。
 
 本地开发库安装在独立 sysroot，首次 AppImage 打包的 GTK 插件因此找不到系统模块目录；对已构建的二进制单独执行打包时，使用 `PKG_CONFIG_SYSROOT_DIR=/ APPIMAGE_EXTRACT_AND_RUN=1 pnpm tauri bundle --debug --bundles appimage` 后成功。workflow 安装标准系统开发包，不使用该本地 sysroot。
 
-三个平台配置通过 Tauri JSON Schema 检查，三个 workflow 通过 actionlint。用户已反馈 main 的 GitHub Actions 构建成功；各平台图形界面、安装与用户流程仍需实机验证。GitHub 原生矩阵的执行结果以 Actions 记录为准；提交到 main 只触发构建与 artifact 上传，正式发布仍需新的版本标签。
+三个平台配置通过 Tauri JSON Schema 检查，三个 workflow 通过 actionlint。各平台图形界面、安装与用户流程仍需实机验证。原生矩阵的执行结果以 [Actions 记录](https://github.com/ZeyuZhao1/homework-manager/actions/workflows/ci.yml)为准。推送到 main 会构建并上传 artifact，正式发布还需要新的版本标签。

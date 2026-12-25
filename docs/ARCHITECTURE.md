@@ -1,6 +1,6 @@
 # 系统架构
 
-本文描述作业簿当前 `main` 的运行时架构、领域模型、数据流和一致性边界。面向需要理解或修改实现的维护者；用户操作说明见项目根目录 [README.md](../README.md)，逐项接口见 [CORE_API.md](CORE_API.md)。
+本文面向维护者，描述作业簿的运行时架构、领域模型、数据流和一致性边界。用户操作见[用户手册](USER_GUIDE.md)，逐项接口见 [CORE_API.md](CORE_API.md)。
 
 可选个人云同步在保留下述本地核心的基础上增加 `src-tauri/src/sync.rs`、`src/sync/` 与 `cloud/`。桌面 SQLite 事务触发器采集白名单字段到 outbox，Worker 的个人 SQLite Durable Object 原子记录操作、顺序与墓碑，R2 只保存明确确认上传的内容。Durable Object 通过可休眠 WebSocket 通知客户端游标变化，实体与附件沿用授权 HTTP 接口传输。生产网页通过同源 API 在线读写；设计与迁移协议见 [SYNC_DESIGN.md](SYNC_DESIGN.md)，行为见 [SYNC.md](SYNC.md)。每位使用者在自己的 Cloudflare 账户部署独立个人空间，`deploy/cloudflare/` 仅提供[占位模板与自托管指南](../deploy/cloudflare/README.md)，真实部署配置与管理身份始终位于仓库外。
 
@@ -396,7 +396,17 @@ Tauri 标识符为 `app.homeworkbook.local`。Windows 上主要目录为：
 
 修改公共数据结构或模块能力时，应同步更新 [CORE_API.md](CORE_API.md)、[MODULES.md](../MODULES.md) 和相关测试。
 
-Windows 和 Linux 的自定义标题栏由 `main.tsx` 在应用内容上方挂载，加载状态也保留窗口控制；窗口操作只授权最小化、切换最大化、关闭和拖动。macOS 使用系统窗口，首次状态同步后以 `NSSplitViewController` 承载原生侧栏与原有 WebView 内容，并使用 `NSToolbar`、`NSSearchToolbarItem` 和 `NSMenuToolbarItem`。AppKit 通过侧栏跟踪分隔项将开关放在左侧，应用级外观与系统窗口背景共同控制深浅色。React 保持导航、内容、表单和模块状态的所有权；原生控件通过动作事件交回 React，应用内模态对话框打开时禁用原生导航。 待办视图切换和筛选使用列表头部的 `NSSegmentedControl`。待办和作业详情中的内嵌控件由 `src/macosContentControls.ts` 将页面位置和选项同步至 AppKit，覆盖视图定位于同一窗口的 WebView 上方并使用 WebView 的安全区，与工具栏下的 CSS 视口对齐。待办与详情正文使用各自的滚动区域。固定的原生按钮允许底层正文从其下方滚过，滚动区域为首尾内容留出空间。应用菜单复用原生 responder chain 的系统命令，并将作业、课程、导航和外观动作交给 React。React 复用原有操作，桥接成功后隐藏对应的网页控件，布局或弹窗变化时更新原生控件。窄窗口使用单栏详情和网页控件。关联文件菜单通过渲染回调使用打印组件的操作，打印选项、配置和结果弹窗保留在菜单之外，避免菜单关闭导致打印状态丢失。
+## 12. 平台与功能实现
+
+### 桌面窗口与原生控件
+
+Windows 和 Linux 的自定义标题栏由 `main.tsx` 在应用内容上方挂载，加载状态也保留窗口控制；窗口操作只授权最小化、切换最大化、关闭和拖动。macOS 使用系统窗口，首次状态同步后以 `NSSplitViewController` 承载原生侧栏与原有 WebView 内容，并使用 `NSToolbar`、`NSSearchToolbarItem` 和 `NSMenuToolbarItem`。AppKit 通过侧栏跟踪分隔项将开关放在左侧，应用级外观与系统窗口背景共同控制深浅色。React 保持导航、内容、表单和模块状态的所有权；原生控件通过动作事件交回 React，应用内模态对话框打开时禁用原生导航。
+
+待办视图切换和筛选使用列表头部的 `NSSegmentedControl`。待办和作业详情中的内嵌控件由 `src/macosContentControls.ts` 将页面位置和选项同步至 AppKit，覆盖视图定位于同一窗口的 WebView 上方并使用 WebView 的安全区，与工具栏下的 CSS 视口对齐。待办列表、作业详情和设置正文各自滚动。详情操作栏和设置分段控件在滚动区外占据独立的布局空间，按钮换行时下方正文随之调整。应用菜单复用原生 responder chain 的系统命令，并将作业、课程、导航和外观动作交给 React。React 复用原有操作，桥接成功后隐藏对应的网页控件，布局或弹窗变化时更新原生控件。
+
+`src/App.tsx` 按扣除侧栏与页面边距后的正文宽度切换布局。macOS 上不足 740 点时显示单栏详情，保留原生状态、附件和更多操作菜单。`src/listNavigation.ts` 保存所选行相对滚动区的偏移，切换到双栏或从详情返回时据此恢复位置。
+
+关联文件菜单通过渲染回调使用打印组件的操作，打印选项、配置和结果弹窗保留在菜单之外，避免菜单关闭导致打印状态丢失。
 
 核心原生构建目标、各系统数据根目录和发布矩阵见 [平台支持](PLATFORMS.md)。Wayland 的几何设置失败只记录启动诊断，主窗口仍会显示；macOS 平台配置启用系统窗口装饰；macOS 26 及以上系统为标准 AppKit 控件提供 Liquid Glass，旧系统使用其原生外观。
 

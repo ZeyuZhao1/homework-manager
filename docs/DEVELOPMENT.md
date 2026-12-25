@@ -1,6 +1,6 @@
 # 开发指南
 
-本文面向准备在本地运行、调试或扩展作业簿的开发者。系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，前后端接口见 [CORE_API.md](CORE_API.md)，外部模块协议见 [MODULES.md](../MODULES.md)。
+本文面向准备在本地运行、调试或扩展作业簿的开发者。只想使用应用，请先看[安装步骤](PLATFORMS.md#安装桌面版)和[用户手册](USER_GUIDE.md)。系统设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，前后端接口见 [CORE_API.md](CORE_API.md)，外部模块协议见 [MODULES.md](../MODULES.md)。
 
 使用自动化编程 Agent 贡献时，还应先阅读根目录 [AGENTS.md](../AGENTS.md) 和 [.agent 协作手册](../.agent/README.md)。
 
@@ -12,20 +12,17 @@
 
 ## 1. 环境要求
 
-核心应用可原生构建 Windows x64/ARM64、macOS ARM64、Linux x64/ARM64；完整依赖、凭据要求与 runner 矩阵见 [平台支持](PLATFORMS.md)。以下清单是 Windows x64 的开发环境示例：
+浏览器预览需要 Git、Node.js 24 或更高版本和 pnpm 11。桌面开发还需要 Rust stable、Cargo 以及对应平台的原生开发工具。
 
-- Windows 10/11；
-- Git；
-- Node.js 24 或更高版本；
-- pnpm 11；
-- Rust stable 与 Cargo；
-- Visual Studio C++ Build Tools；
-- Windows 10/11 SDK；
-- Microsoft Edge WebView2 Runtime。
+| 开发平台 | 桌面工具链 |
+| --- | --- |
+| Windows x64 / ARM64 | Visual Studio C++ Build Tools、Windows SDK、WebView2 Runtime。构建 ARM64 时安装对应组件 |
+| macOS Apple Silicon | 提供 macOS 26 或更新 SDK 的 Xcode 或 Command Line Tools。用 `xcrun --sdk macosx --show-sdk-version` 检查 SDK 版本 |
+| Linux x64 / ARM64 | GTK 3、WebKitGTK 4.1 等开发库。安装命令见[平台依赖](PLATFORMS.md#本地开发与验证) |
 
-确认环境：
+检查工具版本，后两项用于桌面开发。
 
-```powershell
+```sh
 node --version
 pnpm --version
 rustc --version
@@ -34,13 +31,17 @@ cargo --version
 
 ## 2. 安装依赖
 
-```powershell
+默认克隆会检出 `main`。如需复现本页介绍的界面，可在 `git clone` 后加 `--branch ui/minimal-apple-polish`，再接仓库地址。
+
+```sh
 git clone https://github.com/ZeyuZhao1/homework-manager.git
-Set-Location homework-manager
+cd homework-manager
 pnpm install --frozen-lockfile
 ```
 
-macOS 本地构建需 macOS 26 或更新 SDK（相应 Xcode 或 Command Line Tools）；最低运行版本仍为 macOS 11。原生侧栏、工具栏与搜索需在桌面应用中验证：覆盖学期和课程切换、搜索及输入法、主题、窗口缩放/全屏、对话框打开时的导航阻断和辅助功能；在 macOS 26+ 检查系统 Liquid Glass，并在旧系统检查原生回退外观。待办列表和作业详情正文独立滚动时，应检查固定栏控件的窗口坐标保持稳定。另需检查缩放时的对齐、切换作业后的目标、弹窗期间的遮挡和禁用，以及应用内原有的保存和确认流程。浏览器预览无法验证 AppKit。
+### macOS 桌面验证
+
+应用的最低运行版本为 macOS 11。原生侧栏、工具栏与搜索需在桌面应用中验证，覆盖学期和课程切换、搜索及输入法、主题、窗口缩放/全屏、对话框打开时的导航阻断和辅助功能；在 macOS 26+ 检查系统 Liquid Glass，并在旧系统检查原生回退外观。待办列表和作业详情正文独立滚动时，应检查固定栏控件的窗口坐标保持稳定。另需检查缩放时的对齐、切换作业后的目标、弹窗期间的遮挡和禁用，以及应用内原有的保存和确认流程。浏览器预览无法验证 AppKit。
 
 回归 macOS 布局时，用足够滚动两屏的作业列表，包含多行标题和较长的课程名。
 
@@ -60,15 +61,9 @@ macOS 主窗口支持关闭后重建。Tauri 2.13 与 Wry 0.58.2 包含主窗口
 pnpm desktop:dev
 ```
 
-Tauri 会先执行 `pnpm dev`，Vite 固定监听 `127.0.0.1:1420`，随后启动桌面窗口。该模式使用真实 AppData、SQLite、文件系统和 系统原生凭据存储。
+Tauri 会先执行 `pnpm dev`，Vite 固定监听 `127.0.0.1:1420`，随后启动桌面窗口。该模式访问当前系统用户的真实 SQLite、文件系统和原生凭据库。
 
-开发数据库默认位于：
-
-```text
-%APPDATA%\app.homeworkbook.local\homework.db
-```
-
-它与安装版和便携版共享。调试会修改真实数据时，应先在应用中导出备份；不要把本地数据库复制进仓库。
+> **调试前先检查数据目录。** 开发版与安装版使用相同的应用标识，默认共享[应用数据目录](PLATFORMS.md#系统要求与数据位置)中的 `homework.db`。写入测试请使用隔离环境和临时材料。涉及真实数据时先在应用内[导出备份](USER_GUIDE.md#备份与迁移)，数据库备份不含学习文件。
 
 ### 3.2 浏览器预览模式
 
@@ -93,13 +88,14 @@ pnpm dev
 
 | 命令 | 作用 |
 | --- | --- |
+| `pnpm repository:check` | 检查版本、内置模块、本地 Markdown 文件链接与云配置隐私 |
 | `pnpm dev` | 启动 Vite 浏览器预览 |
 | `pnpm build` | TypeScript project build 后生成 Vite 生产资源 |
 | `pnpm test` | 运行 `scripts/*.test.mjs`，覆盖列表键盘导航、移动视口、作业与同步逻辑、路径和发布脚本等 |
 | `pnpm lint` | 使用 oxlint 检查 `src`、`modules` 和 `vite.config.ts` |
 | `pnpm preview` | 预览已经生成的 `dist` |
 | `pnpm desktop:dev` | 启动 Tauri 桌面开发模式 |
-| `pnpm desktop:build` | 生成 release EXE 和 NSIS 安装包 |
+| `pnpm desktop:build` | 按当前系统生成 Windows NSIS、macOS DMG 或 Linux DEB / AppImage |
 | `cargo test --manifest-path src-tauri/Cargo.toml --lib` | 运行 Rust 库测试 |
 
 系统打印直接内置，默认入口不需要安装模块。点击打印时在当前主窗口后台准备文件，直接调用系统打印对话框；没有额外页面或窗口。`vite.config.ts` 在开发时提供本地 PDF.js 字体/解码资源，构建时把同一资源集写入 `dist/pdfjs/`；渲染库和 Worker 按需加载。验证应覆盖点击后不导航/不创建窗口、打印媒体仅含所选文件（主界面与弹窗不可混入）、多页及中文 PDF、图片、密码重试/取消、文件丢失/损坏/超限、重复准备、原生调用失败以及 `afterprint` 清理。未发出 `afterprint` 的原生 WebView 会保留单份隐藏文档至下一次打印或应用关闭；不能在接口刚返回时提前删除。各平台仍需用真实原生对话框验收打印机选择、页码、份数和单双面。浏览器中模拟 IPC 的测试不等同桌面集成验证。可选外部实现的协议、渲染与客户端认证应在其独立项目验证。
@@ -281,11 +277,11 @@ AI 服务名为 `app.homeworkbook.local.ai-provider-v1`，账户键使用服务�
 
 ### Rust 构建时间很长
 
-首次 release 构建会完整编译 Tauri、reqwest 和 Windows 依赖。后续增量构建通常更快；不要删除 `src-tauri/target` 作为普通排错第一步。
+首次 release 构建会完整编译 Tauri、reqwest 和对应平台依赖。后续增量构建通常更快；不要删除 `src-tauri/target` 作为普通排错第一步。
 
 ### AI 配置存在但提示没有 Key
 
-数据库只保存服务商元数据，密钥在 系统原生凭据存储。换 Windows 账户、恢复数据库或迁移到新设备后需要重新输入 API Key。
+桌面数据库只保存服务商元数据。请检查当前系统用户的[原生凭据库](PLATFORMS.md#系统要求与数据位置)是否可用，以及调用方式和服务商地址是否正确。换系统账户或迁移到新设备后，按需重新配置本机密钥。
 
 ### 浏览器预览正常但桌面失败
 
@@ -295,6 +291,7 @@ AI 服务名为 `app.homeworkbook.local.ai-provider-v1`，账户键使用服务�
 
 ```powershell
 git diff --check
+pnpm repository:check
 pnpm lint
 pnpm test
 pnpm build
@@ -307,4 +304,13 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 `ci.yml` 与 `release.yml` 复用 `build-desktop.yml`，每个平台均原生执行 Rust 测试、系统凭据往返测试和桌面打包，并验证二进制架构。Windows/macOS/Linux 的安装包目标分别由平台 Tauri 配置控制。常规 Rust 单测默认忽略需要解锁凭据存储的 `native_credential_roundtrip`；该测试由 CI 另外执行。详见 [平台支持](PLATFORMS.md) 和 [发布指南](RELEASING.md)。
 
-macOS 本地构建后可运行 `python3 scripts/check-macos-startup.py <DMG>`，用隔离数据目录验证包内应用首次启动、格式 8/9 数据库和较新格式保留。桌面构建流程会运行此检查。
+### 在 Apple Silicon 上检查安装包
+
+下面的命令显式指定 ARM64 目标。使用锁定的 Cargo 依赖构建，在生成的 DMG 中检查应用签名和启动行为。只运行 `pnpm desktop:build` 时，输出目录少一层目标名称，详见[各平台构建路径](PLATFORMS.md#本地开发与验证)。
+
+```sh
+node node_modules/@tauri-apps/cli/tauri.js build --target aarch64-apple-darwin -- --locked
+python3 scripts/check-macos-startup.py src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/作业簿_0.7.7_aarch64.dmg
+```
+
+文件名中的 `0.7.7` 请按本次构建版本替换。检查脚本只读挂载指定镜像，在临时数据目录中测试首次启动、格式 8 至 10 迁移、当前格式 11 打开和未来格式 99 原样保留，最后卸载镜像。GitHub Actions 的 macOS 构建也会执行这项检查。
