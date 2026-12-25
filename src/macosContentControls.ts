@@ -44,10 +44,8 @@ export function installMacosContentControls() {
         ancestor = ancestor.parentElement
       }
       const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
-      const overlap = element.closest('[data-native-overlap]')
-      const scrollUnder = hit?.closest('[data-native-scroll-under]')
-      const behindNative = element.hasAttribute('data-native-installed') && hit
-        && (hit.contains(element) || (scrollUnder && overlap && scrollUnder.closest('[data-native-overlap]') === overlap))
+      // Hidden fallback controls leave their fixed parent as the hit target.
+      const behindNative = element.hasAttribute('data-native-installed') && hit?.contains(element)
       if (!hit || !(element === hit || element.contains(hit) || behindNative)) return
       let id = tokens.get(element)
       if (!id) { id = `content-${++nextToken}`; tokens.set(element, id) }

@@ -18,12 +18,12 @@
 .assignment-search-date-fields .date-time-control { width: 144px; padding-inline: 10px; gap: 6px; }
 .assignment-search-match { grid-column: 1 / -1; display: block; color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 780px), (max-width: 1024px) and (pointer: coarse) {
-  .assignment-search-options > .assignment-search-row:first-child {
+  :where(.app-shell:not([data-native-chrome])) .assignment-search-options > .assignment-search-row:first-child {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     width: 100%;
   }
-  .assignment-search-row > select { width: 100%; max-width: 100%; }
+  :where(.app-shell:not([data-native-chrome])) .assignment-search-row > select { width: 100%; max-width: 100%; }
   .assignment-search-dates { grid-column: 1 / -1; }
   .assignment-search-date-fields label { flex: 1 1 150px; }
   .assignment-search-date-fields .date-time-control { flex: 1; }
@@ -63,7 +63,7 @@
 .app-shell[data-touch-layout] .assignment-list-controls:not([data-expanded]) .scope-summary { display: inline; }
 @container task-list (max-width: 660px) {
   .assignment-list-controls .scope-toggle { display: inline-flex; }
-  .app-shell:not([data-native-chrome]) .assignment-list-controls:not([data-expanded]) .assignment-search-options,
+  .app-shell[data-view] .assignment-list-controls:not([data-expanded]) .assignment-search-options,
   .app-shell[data-view] .assignment-list-controls .filter-tabs button:not([data-quick]) { display: none; }
   .assignment-list-controls:not([data-expanded]) .scope-summary { display: inline; }
   .app-shell[data-view] .assignment-list-controls .filter-tabs {

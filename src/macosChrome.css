@@ -83,7 +83,7 @@
 [data-native-installed] { visibility: hidden !important; }
 
 /* macOS action controls use pill outlines; content rows retain their own shape. */
-:root[data-macos-desktop] #root :is(
+:root[data-macos-desktop] :is(#root, .modal) :is(
   button.button, button.icon-button, button.add-inline, button.glass-control,
   .overview-tabs, .overview-tabs > button, .overview-layout, .overview-layout > button
 ) {
@@ -111,6 +111,7 @@
 .app-shell[data-native-chrome]:is([data-view="overview"], [data-view="files"], [data-view="settings"]),
 .app-shell[data-native-workspace] {
   display: flex;
+  position: relative;
   min-height: 0;
   overflow: hidden;
 }
@@ -127,31 +128,52 @@
 .app-shell[data-native-chrome][data-view="overview"] .page-header h1,
 .app-shell[data-native-workspace] .page-header h1 { font-size: 26px; line-height: 32px; margin-bottom: 0; }
 .app-shell[data-native-workspace] .page-header p { display: block; }
-.app-shell[data-native-workspace] .compact-workspace-header {
-  flex: none;
-  margin-block: 0 10px;
+.app-shell[data-native-workspace][data-view="course"] .page-header h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.app-shell[data-native-workspace] .workspace-return {
-  min-height: 34px;
-  padding: 0 14px;
+#root .app-shell[data-native-workspace] .workspace-back {
+  min-height: 32px;
+  padding: 4px 12px;
   gap: 5px;
   font-size: 13px;
-}
-.app-shell[data-native-workspace] .workspace-results { justify-content: flex-start; }
-.app-shell[data-native-workspace] .workspace-results .search-query-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: min(45%, 220px);
-  min-width: 0;
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: var(--blue-soft);
   color: var(--blue);
 }
-.search-query-chip svg { flex: none; }
-.search-query-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.app-shell[data-native-workspace] .reset-assignment-filters { margin-inline-start: auto; white-space: nowrap; }
+#root .app-shell[data-native-workspace] .workspace-back svg { width: 16px; height: 16px; }
+.app-shell[data-native-workspace] .workspace-results { justify-content: flex-start; }
+.app-shell[data-native-workspace] .assignment-trash-entry { order: 1; margin-inline-start: auto; }
+.app-shell[data-native-workspace] .assignment-search-options { margin-block: 4px; }
+#root .app-shell[data-native-workspace] .assignment-list-controls :is(.scope-toggle, .filter-control, .button) {
+  min-height: 32px;
+  height: auto;
+  font-size: 13px;
+}
+@container task-list (min-width: 661px) {
+  /* Allow long course names to shrink before wrapping the saved-view actions. */
+  .app-shell[data-native-workspace] .assignment-search-row:first-child { flex: 1 1 420px; }
+  .app-shell[data-native-workspace] .assignment-search-row:first-child > select { flex: 1 1 130px; }
+}
+/* Keep the disclosure beside the result count, even when the list is a split pane. */
+@container task-list (max-width: 660px) {
+  .app-shell[data-native-workspace] .assignment-list-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 10px;
+    margin-bottom: 8px;
+  }
+  .app-shell[data-native-workspace] .scope-toggle { grid-area: 1 / 2; padding-inline: 11px; }
+  .app-shell[data-native-workspace] .workspace-results { grid-area: 1 / 1; }
+  .app-shell[data-native-workspace] .assignment-search-options { grid-column: 1 / -1; }
+  .app-shell[data-native-workspace] .assignment-search-row:first-child {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  }
+  .app-shell[data-native-workspace] .assignment-search-dates:not([open]) { grid-column: auto; }
+  .app-shell[data-native-workspace] .assignment-search-dates[open] { grid-column: 1 / -1; }
+  .app-shell[data-native-workspace] .assignment-search-date-fields .date-time-control { height: 34px; font-size: 13px; }
+}
 .app-shell[data-native-chrome][data-view="overview"] .task-workspace,
 .app-shell[data-native-workspace] .task-workspace {
   display: grid;
@@ -203,6 +225,14 @@
 .app-shell[data-native-chrome] .overview-queue-item { min-height: 61px; padding: 11px 14px; }
 .app-shell[data-native-chrome] .overview-queue-main strong { font-size: 14px; line-height: 20px; }
 .app-shell[data-native-workspace] .assignment-table-wrap { border-radius: 12px; }
+/* The desktop card already has cell padding. Narrow WebKit panes can also
+   match the phone breakpoint, which otherwise adds padding a second time. */
+@container task-list (max-width: 560px) {
+  .app-shell[data-native-workspace] .assignment-table-wrap .assignment-table tr.assignment-row {
+    padding: 0;
+    min-height: 0;
+  }
+}
 .app-shell[data-native-workspace] [data-has-detail] .assignment-table th:nth-child(n+5),
 .app-shell[data-native-workspace] [data-has-detail] .assignment-table td:nth-child(n+5) { display: none; }
 .app-shell[data-native-workspace] .assignment-table th,
@@ -226,7 +256,7 @@
   border-radius: var(--workspace-radius) var(--workspace-radius) 0 0;
   background: var(--inspector);
 }
-.app-shell[data-native-workspace] .task-workspace-detail:focus { outline: none; }
+.app-shell[data-native-workspace] .task-workspace-detail:focus:not(:focus-visible) { outline: none; }
 .app-shell[data-native-workspace] [data-native-compact-detail] > .task-workspace-detail {
   width: min(100%, 680px);
   margin-inline: auto;
@@ -235,7 +265,7 @@
   background: transparent;
 }
 .app-shell[data-native-workspace] [data-native-compact-detail] .detail-close { display: none; }
-.app-shell[data-native-workspace] [data-native-compact-detail] .detail-title h2 { font-size: 24px; line-height: 30px; }
+.app-shell[data-native-workspace] [data-native-compact-detail] .detail-title h2 { font-size: 22px; line-height: 28px; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-panel {
   display: flex;
   flex: 1;
@@ -248,24 +278,20 @@
   background: transparent;
 }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-icon { display: none; }
-.app-shell[data-native-workspace] .detail-panel .detail-heading { flex: none; margin: 0 0 8px; padding: 0; border: 0; }
+.app-shell[data-native-workspace] .detail-panel .detail-heading { flex: none; margin: 0 0 12px; padding: 0; border: 0; }
+.app-shell[data-native-workspace] .detail-title { max-height: 26vh; overflow-y: auto; overflow-wrap: anywhere; }
+/* Give wrapped AppKit commands their own row. Only the content below it scrolls. */
 .app-shell[data-native-workspace] .detail-viewport {
   display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
-  position: relative;
 }
 .app-shell[data-native-workspace] .detail-command-bar {
-  position: absolute;
-  inset: 0 5px auto 0;
-  z-index: 1;
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  background: transparent;
-  pointer-events: none;
+  flex: none;
+  margin: 0 0 14px;
+  container: detail-commands / inline-size;
 }
-.app-shell[data-native-workspace] .detail-command-bar :is(button, select) { pointer-events: auto; }
 .app-shell[data-native-workspace] .detail-title h2 { font-size: 19px; line-height: 25px; overflow-wrap: anywhere; }
 .app-shell[data-native-workspace] .detail-panel .detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 6px; }
 .app-shell[data-native-workspace] .detail-web-action { display: none; }
@@ -282,24 +308,40 @@
   font: inherit;
   font-size: 13px;
 }
-.app-shell[data-native-workspace] .detail-actions .status-select { inline-size: 92px; min-inline-size: 92px; }
-.app-shell[data-native-workspace] .detail-add { inline-size: 100px; background: var(--blue-soft); }
-.app-shell[data-native-workspace] .detail-more { inline-size: 62px; }
+#root .app-shell[data-native-workspace] .detail-actions > :is(.status-select, .button) {
+  height: 34px;
+  min-height: 34px;
+  font-size: 13px;
+}
+.app-shell[data-native-workspace] .detail-add { inline-size: 102px; background-color: var(--blue-soft); }
+.app-shell[data-native-workspace] .detail-more { inline-size: 74px; }
+@container detail-commands (max-width: 390px) {
+  .app-shell[data-native-workspace] .detail-actions:has(.status-done):not(:has([data-native-control="detail-submit"])) {
+    display: grid;
+    grid-template-columns: repeat(2, 104px);
+  }
+  .app-shell[data-native-workspace] .detail-actions:has(.status-done):not(:has([data-native-control="detail-submit"])) .detail-menu {
+    inline-size: 100%;
+  }
+}
 .app-shell[data-native-workspace] .detail-body {
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: calc(var(--detail-command-height, 34px) + 16px) 0 24px;
-  scroll-padding-top: calc(var(--detail-command-height, 34px) + 8px);
+  padding: 0 0 24px;
   scrollbar-gutter: stable;
 }
 .app-shell[data-native-workspace] .detail-column > :is(.add-inline, .detail-add-actions) { display: none; }
 .app-shell[data-native-workspace] .detail-attachments [data-empty-attachment] { display: none; }
 .app-shell[data-native-workspace] .detail-attachments [data-empty-attachment] + .detail-column { border-top: 0; padding-top: 0; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-columns { grid-template-columns: 1fr; }
-.app-shell[data-native-workspace] .task-workspace-detail .detail-column { border-left: 0; border-top: 1px solid var(--border); padding: 18px 0; }
+.app-shell[data-native-workspace] .task-workspace-detail .detail-column { border-left: 0; border-top: 1px solid var(--border); padding: 14px 0; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-column:first-child { border-top: 0; padding-top: 0; }
+.app-shell[data-native-workspace] .detail-field { gap: 9px; margin-bottom: 11px; }
+.app-shell[data-native-workspace] .detail-field:last-child,
+.app-shell[data-native-workspace] .detail-panel .detail-empty { margin-bottom: 0; }
+.app-shell[data-native-workspace] .detail-panel .detail-columns + .detail-notes { margin-top: 0; }
 .app-shell[data-native-workspace] .task-workspace-detail .detail-series:not([hidden]) { flex: 1; min-height: 0; overflow: auto; }
 
 .workspace-inspector-tools {
@@ -312,6 +354,7 @@
 }
 .workspace-inspector-tools .icon-button { margin-inline-start: auto; }
 .workspace-inspector-tools .workspace-back { margin: 0; }
+.app-shell[data-native-workspace] [data-native-compact-detail] .workspace-inspector-tools { margin-bottom: 12px; }
 .app-shell[data-native-chrome]:not([data-native-workspace]):not([data-view="overview"]) > .main-content { padding-bottom: 24px; }
 
 /* Shared, restrained surfaces for the pages and forms surrounding the workspace. */
@@ -328,11 +371,11 @@
 :root[data-macos-desktop] #root .workspace-settings .settings-card h2 { font-size: 16px; }
 :root[data-macos-desktop] #root .file-page-main > strong { font-size: 14px; }
 :root[data-macos-desktop] #root .file-page-icon { border-radius: 8px; }
-:root[data-macos-desktop] #root .form-field { font-size: 13px; font-weight: 600; }
-:root[data-macos-desktop] #root .form-field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+:root[data-macos-desktop] :is(#root, .modal) .form-field { font-size: 13px; font-weight: 600; }
+:root[data-macos-desktop] :is(#root, .modal) .form-field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
   border-radius: 8px;
-  background: var(--field-bg);
-  padding-inline: 11px;
+  background-color: var(--field-bg);
+  font-size: 13px;
 }
 :root[data-macos-desktop] #root :is(.modal, .file-drawer, .recurring-drawer, .ai-drawer, .import-inbox) { box-shadow: var(--shadow); }
 
@@ -365,7 +408,7 @@
 .app-shell[data-native-chrome] .settings-category-nav { position: static; }
 .app-shell[data-native-chrome] .settings-category-content {
   display: flex;
-  position: relative;
+  flex-direction: column;
   align-self: stretch;
   min-height: 0;
 }
@@ -376,19 +419,13 @@
   min-width: 0;
   padding-bottom: 24px;
 }
-.app-shell[data-native-chrome] [data-connections] > .settings-scroll {
-  padding-top: 48px;
-  scroll-padding-top: 48px;
-}
 .app-shell[data-native-chrome] .connection-switcher {
-  position: absolute;
-  inset: 0 auto auto 0;
+  flex: none;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   width: min(100%, 300px);
   gap: 0;
-  z-index: 1;
-  margin: 0;
+  margin: 0 0 12px;
   padding: 2px;
   border-radius: 999px;
   background: var(--surface-2);
@@ -401,15 +438,61 @@
 }
 .app-shell[data-native-chrome] .connection-switcher button[aria-pressed="true"] { background: var(--surface); }
 @media (max-width: 780px) {
+  .app-shell[data-native-workspace] .page-header { min-height: 0; }
+  .app-shell[data-native-workspace] .assignment-table-wrap {
+    margin-top: 0;
+    border: 1px solid var(--border);
+  }
+  .app-shell[data-native-workspace] .assignment-table-wrap .table-title > span { font-size: 14px; }
   .app-shell[data-native-chrome][data-view="settings"] .workspace-settings {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     gap: 10px;
     align-items: stretch;
   }
-  .app-shell[data-native-chrome] .settings-category-nav { margin: 0; }
-  .app-shell[data-native-chrome] .settings-category-nav button { min-height: 45px; }
+  .app-shell[data-native-chrome] .settings-category-nav {
+    grid-template-columns: 1fr .75fr 1.2fr 1fr;
+    gap: 3px;
+    margin: 0;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--segment-track);
+  }
+  #root .app-shell[data-native-chrome] .settings-category-nav button {
+    justify-content: center;
+    min-height: 32px;
+    padding: 4px;
+    gap: 6px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+  }
+  #root .app-shell[data-native-chrome] .settings-category-nav button:hover { background: var(--hover); }
+  #root .app-shell[data-native-chrome] .settings-category-nav button.active {
+    color: var(--text);
+    background: var(--segment-active);
+    box-shadow: var(--segment-shadow);
+  }
   .app-shell[data-native-chrome] .settings-category-nav small { display: none; }
+  .app-shell[data-native-chrome] .workspace-settings .semester-settings-heading > .button,
+  .app-shell[data-native-chrome] .course-settings-with-template > .button {
+    min-height: 32px;
+    height: auto;
+    padding: 5px 10px;
+    font-size: 13px;
+  }
+  .app-shell[data-native-chrome][data-view="files"] .file-page-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 8px;
+  }
+  .app-shell[data-native-chrome][data-view="files"] .file-page-toolbar > .search-field { grid-column: 1; min-width: 0; }
+  .app-shell[data-native-chrome][data-view="files"] .file-page-toolbar > .checkbox-label {
+    grid-area: 1 / 2;
+    justify-self: end;
+  }
+}
+@media (max-width: 520px) {
+  .app-shell[data-native-chrome] .settings-category-nav svg { display: none; }
 }
 .app-shell[data-native-chrome][data-view="files"] > .main-content {
   display: flex;
@@ -433,14 +516,13 @@
   overflow: auto;
   padding-bottom: 20px;
 }
-.app-shell[data-native-chrome] .file-page-toolbar :is(select, .search-field) {
+#root .app-shell[data-native-chrome] .file-page-toolbar :is(select, .search-field) {
   min-height: 34px;
   height: 34px;
 }
-.app-shell[data-native-chrome] .file-page-toolbar > select { font-size: 13px; }
+#root .app-shell[data-native-chrome] .file-page-toolbar :is(input, select) { font-size: 13px; }
 
 :root[data-macos-desktop] .detail-panel :is(.detail-title-row, .detail-actions) { min-width: 0; }
-:root[data-macos-desktop] .detail-actions .status-select { min-height: 34px; }
 :root[data-macos-desktop] .detail-actions .status-select[data-native-opaque] {
   background-color: var(--surface-2);
 }
@@ -449,18 +531,46 @@
   border-radius: 18px;
   overflow: hidden;
 }
+/* A narrow Mac window can fit a short, centered form without filling the pane. */
+@media (max-width: 780px) {
+  :root[data-macos-desktop] .modal-backdrop:has(> .modal) {
+    padding: 12px;
+    align-items: center;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  :root[data-macos-desktop] .modal-backdrop > .modal {
+    max-width: 540px;
+    height: auto;
+    max-height: 100%;
+    border: 1px solid var(--border);
+  }
+  :root[data-macos-desktop] .modal-backdrop > .modal-wide { max-width: 700px; }
+  :root[data-macos-desktop] .modal .modal-body { flex: 0 1 auto; padding: 16px 20px; }
+  :root[data-macos-desktop] .modal .form-grid { gap: 14px; }
+  :root[data-macos-desktop] .modal .form-field :is(select, input:not([type="checkbox"], [type="radio"], [type="hidden"])),
+  :root[data-macos-desktop] .modal .date-time-control {
+    height: 38px;
+    min-height: 38px;
+    font-size: 13px;
+  }
+}
+/* Modal portals live next to the app root, outside the shell's toast rule. */
+:root[data-macos-desktop] body:has(> .modal-backdrop) .app-shell > .toast { visibility: hidden; }
 :root[data-macos-desktop] :is(.modal-header, .drawer-header, .drawer-heading, .import-inbox > header) {
-  padding-block: 15px;
+  padding-block: 12px;
   border-bottom: 1px solid var(--border);
 }
 :root[data-macos-desktop] :is(.modal-footer, .drawer-footer, .import-inbox > footer) {
   padding-block: 12px;
   border-top: 1px solid var(--border);
 }
-:root[data-macos-desktop] :is(.modal-header, .drawer-header, .drawer-heading) .icon-button {
+:root[data-macos-desktop] :is(#root, body) :is(.modal-header, .drawer-header, .drawer-heading) .icon-button.glass-control {
   width: 32px;
   height: 32px;
+  min-width: 32px;
+  min-height: 32px;
 }
+:root[data-macos-desktop] .modal .modal-footer > .button { min-height: 34px; height: auto; padding: 6px 16px; }
 :root[data-macos-desktop] :is(.modal-body, .drawer-scroll, .detail-body, .file-workspace-body) {
   overscroll-behavior: contain;
 }

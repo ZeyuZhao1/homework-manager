@@ -80,8 +80,7 @@ API_AVAILABLE(macos(26.0))
 @implementation HBOpaquePopupSurface
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    // Only this control covers the scrolling content. The popup itself
-    // retains its native appearance and keyboard/menu behavior.
+    // Keep an opaque status background in both the inspector and full-width detail.
     [[NSColor.windowBackgroundColor colorWithAlphaComponent:1] setFill];
     CGFloat radius = NSHeight(self.bounds) / 2;
     [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius] fill];
@@ -1094,6 +1093,12 @@ static void HBApplyTint(NSButton *button, NSView *surface, NSString *tint) {
             NSArray *previousOptions = objc_getAssociatedObject(popup, &optionsKey);
             if (![previousOptions isEqualToArray:options]) {
                 [popup removeAllItems];
+                NSDictionary *symbols = popup.pullsDown ? @{
+                    @"ready": @"checkmark.circle", @"edit": @"pencil", @"delete": @"trash",
+                    @"submission": @"checklist", @"revision": @"doc.text",
+                    @"checkpoint": @"bookmark", @"shared-checkpoint": @"icloud",
+                    @"prompt": @"doc.badge.plus", @"solution": @"paperclip"
+                } : nil;
                 for (NSDictionary *option in options) {
                     [popup addItemWithTitle:option[@"name"]];
                     NSMenuItem *choice = popup.lastItem;
@@ -1101,9 +1106,8 @@ static void HBApplyTint(NSButton *button, NSView *surface, NSString *tint) {
                     if (popup.pullsDown && [option[@"id"] length]) {
                         choice.target = self;
                         choice.action = @selector(activateMenuChoice:);
-                        NSString *identifier = option[@"id"];
-                        NSString *symbol = [identifier isEqual:@"delete"] ? @"trash" : [identifier isEqual:@"edit"] ? @"pencil" : @"plus";
-                        choice.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+                        NSString *symbol = symbols[option[@"id"]];
+                        if (symbol) choice.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
                     }
                 }
                 objc_setAssociatedObject(popup, &optionsKey, [options copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);

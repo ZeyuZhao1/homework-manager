@@ -45,7 +45,7 @@ export function Overview({ assignments, groups, courses, now, onOpenAssignment, 
   const visible = queue[tab]
   const chooseLayout = (next: 'list' | 'calendar') => { setLayoutError(''); try { setTodoLayout(next) } catch (error) { setLayoutError(error instanceof Error ? error.message : '无法切换视图') } }
 
-  return <div className="overview-content" data-native-overlap>
+  return <div className="overview-content">
     <div className="overview-controls" data-native-fixed>
       <div className="overview-meta">
         <div className="overview-summary">
@@ -65,7 +65,7 @@ export function Overview({ assignments, groups, courses, now, onOpenAssignment, 
       </div>
       {layoutError && calendarEnabled ? <p role="alert" className="inline-error">{layoutError}</p> : null}
     </div>
-    <div className="overview-body" ref={bodyRef} data-native-scroll-under>
+    <div className="overview-body" ref={bodyRef}>
       {calendarEnabled && layout === 'calendar' ? <CalendarBoundary onFallback={() => chooseLayout('list')}><Suspense fallback={<p className="overview-queue-empty" role="status">正在打开日历…</p>}><CalendarView filterKey={tab} items={visible} now={now} onOpenAssignment={onOpenAssignment} /></Suspense></CalendarBoundary> : <section className="overview-queue" aria-labelledby="overview-queue-title">
         <div className="overview-queue-heading">
           <h2 id="overview-queue-title">按截止时间</h2>

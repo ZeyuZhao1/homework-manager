@@ -220,17 +220,6 @@ function LinkedFile({ link, file, printModules, onEdit, onRename, onRelink }: { 
 export function AssignmentDetail({ item, course, links, files, fileHistory, onEdit, onDelete, onAddFile, onEditLink, onRename, onStatus, onRelink, printModules, onClose, addon, onWorkflowChanged }: { item: Assignment; course?: Course; links: FileLink[]; files: FileAsset[]; fileHistory: FileHistoryEvent[]; onEdit: () => void; onDelete?: () => void; onAddFile: (role: FileRole) => void; onEditLink: (link: FileLink) => void; onRename: (link: FileLink) => void; onStatus: (status: Status) => void | Promise<void>; onRelink: (file: FileAsset) => void; printModules: ModuleDescriptor[]; onClose?: () => void; addon?: ReactNode; onWorkflowChanged: () => Promise<void> }) {
   const [checkpointRevision, setCheckpointRevision] = useState(0)
   const [workflowAction, setWorkflowAction] = useState<{ assignmentId: string; action: WorkflowAction } | null>(null)
-  const commandBar = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const bar = commandBar.current
-    const viewport = bar?.parentElement
-    if (!bar || !viewport) return
-    const measure = () => viewport.style.setProperty('--detail-command-height', `${bar.getBoundingClientRect().height}px`)
-    const observer = new ResizeObserver(measure)
-    observer.observe(bar)
-    measure()
-    return () => observer.disconnect()
-  }, [])
   const [statusUpdates, setStatusUpdates] = useState<Record<string, { error?: string }>>({})
   const statusInFlight = useRef(new Set<string>())
   const update = statusUpdates[item.id]
@@ -300,11 +289,11 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
   const nonEmptyHistoryGroups = historyGroups.filter(group => group.events.length)
   const submissionUrl = urlIsSafe(item.submission_url) ? item.submission_url : ''
   return <section className="detail-panel"><div className="detail-heading"><div className="detail-title-row">
-    <div className="detail-title"><div className="detail-icon"><FileText size={24} /></div><div><h2>{item.title}</h2><p>{course?.name || '未匹配课程'}</p></div></div>
+    <div className="detail-title" key={item.id}><div className="detail-icon"><FileText size={24} /></div><div><h2>{item.title}</h2><p>{course?.name || '未匹配课程'}</p></div></div>
     {onClose ? <button className="icon-button detail-close" type="button" onClick={onClose} title="关闭详情" aria-label="关闭详情"><X size={17} aria-hidden="true" /></button> : null}
   </div></div>
-  <div className="detail-viewport" data-native-overlap>
-    <div className="detail-command-bar" ref={commandBar} data-native-fixed data-native-context={item.id}>
+  <div className="detail-viewport">
+    <div className="detail-command-bar" data-native-fixed data-native-context={item.id}>
       <div className="detail-actions">
         <select data-native-control="detail-status" data-native-opaque className={`status-select status-${item.status}`} value={item.status} disabled={statusBusy} aria-busy={statusBusy} onChange={event => void changeStatus(event.target.value as Status)} aria-label="作业状态">
           {Object.entries(statusLabels).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
@@ -342,7 +331,7 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
         </select>
       </div>
     </div>
-    <div className="detail-body" key={item.id} data-native-scroll-under>{statusBusy ? <span className="detail-saving" role="status">保存中…</span> : null}{statusError ? <InlineError>{statusError}</InlineError> : null}
+    <div className="detail-body" key={item.id}>{statusBusy ? <span className="detail-saving" role="status">保存中…</span> : null}{statusError ? <InlineError>{statusError}</InlineError> : null}
     <div className="detail-columns"><div className="detail-column"><h3>截止与提交</h3><div className="detail-field"><Clock3 size={18} /><div><small>截止时间</small><span>{item.due_at ? `${deadlineLabel(item.due_at, 0, deadlineZone(item), false, true)}（${deadlineZone(item)}）` : '—'}{dueState(item) === 'overdue' ? <em className="danger-text overdue-label">已逾期</em> : null}</span></div></div><div className="detail-field"><ExternalLink size={18} /><div><small>提交到</small>{item.submission_url && urlIsSafe(item.submission_url) ? <button className="text-link" onClick={() => { void service.openUrl(item.submission_url).catch(error => window.alert(`打开提交链接失败：${errorText(error)}`)) }}>{item.submission_label || '前往提交'}<ExternalLink size={14} /></button> : <span>{item.submission_label || '—'}</span>}</div></div>{item.submission_notes ? <div className="detail-field"><FileText size={18} /><div><small>提交要求</small><span>{item.submission_notes}</span></div></div> : null}
     {!service.isCloud ? <Suspense fallback={null}>
       <AssignmentWorkflowPanel key={item.id + ":" + checkpointRevision} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged}
@@ -374,10 +363,6 @@ export function AssignmentDetail({ item, course, links, files, fileHistory, onEd
     {addon}
     {getPlannedStart(item) ? <div className="detail-notes"><h3>计划开始时间</h3><p>{fullDate(getPlannedStart(item))}</p></div> : null}
     {item.description ? <div className="detail-notes"><h3>作业说明</h3><p>{item.description}</p></div> : null}{Object.keys(item.custom_fields || {}).some(key => key !== plannedStartField) ? <div className="detail-notes"><h3>自定义字段</h3><dl className="custom-detail-list">{Object.entries(item.custom_fields).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || "—"}</dd></div>)}</dl></div> : null}
-    {!service.isCloud ? <Suspense fallback={null}>
-      <AssignmentWorkflowPanel key={checkpointRevision} item={item} links={links} files={files} onAssignmentChanged={onWorkflowChanged}
-        action={workflowAction?.assignmentId === item.id && workflowAction.action !== 'shared-checkpoint' ? workflowAction.action : null} onCloseAction={() => setWorkflowAction(null)} />
-    </Suspense> : null}
     {workflowAction?.assignmentId === item.id && workflowAction.action === 'shared-checkpoint' ? <Suspense fallback={null}>
       <SharedCheckpointDialog assignmentId={item.id} links={links} files={files} onClose={() => setWorkflowAction(null)} onLocalSaved={() => setCheckpointRevision(value => value + 1)} />
     </Suspense> : null}
